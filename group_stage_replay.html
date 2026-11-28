@@ -1,0 +1,1044 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hashwar // Group Stage Replay</title>
+    <link rel="stylesheet" href="styles.css">
+    <style>
+        /* Group Stage Schematic Replay Layout (inherits variables/fonts from styles.css) */
+        .replay-controls {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 10px 14px;
+            margin-bottom: 14px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(0, 0, 0, 0.35);
+        }
+
+        .control-cluster {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .term-btn, .term-input, .term-select {
+            background: rgba(0, 0, 0, 0.65);
+            color: var(--accent-green, #39ff14);
+            border: 1px solid rgba(57, 255, 20, 0.35);
+            font-family: inherit;
+            font-size: 0.72rem;
+            padding: 5px 10px;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            cursor: pointer;
+        }
+
+        .term-input {
+            width: 68px;
+            text-align: center;
+            cursor: text;
+        }
+
+        .term-btn:hover, .term-select:hover {
+            border-color: var(--accent-green, #39ff14);
+            background: rgba(57, 255, 20, 0.12);
+        }
+
+        .term-btn.active {
+            background: rgba(57, 255, 20, 0.22);
+            border-color: var(--accent-green, #39ff14);
+            font-weight: bold;
+        }
+
+        .timeline-scrubber {
+            flex: 1;
+            min-width: 180px;
+            accent-color: var(--accent-green, #39ff14);
+            cursor: pointer;
+        }
+
+        .telemetry-readout {
+            font-size: 0.72rem;
+            letter-spacing: 1px;
+            color: var(--text-dim, #8a998a);
+            white-space: nowrap;
+        }
+
+        .telemetry-readout strong {
+            color: var(--accent-green, #39ff14);
+        }
+
+        /* 4-Group Grid */
+        .groups-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(275px, 1fr));
+            gap: 16px;
+            width: 100%;
+        }
+
+        @media (max-width: 1320px) {
+            .groups-grid {
+                grid-template-columns: repeat(2, minmax(290px, 1fr));
+            }
+        }
+
+        @media (max-width: 680px) {
+            .groups-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .group-panel {
+            display: flex;
+            flex-direction: column;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(0, 0, 0, 0.3);
+            padding: 10px;
+            gap: 8px;
+        }
+
+        .group-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+            padding-bottom: 6px;
+        }
+
+        .group-title {
+            font-size: 0.9rem;
+            font-weight: bold;
+            letter-spacing: 1.5px;
+            color: var(--accent-green, #39ff14);
+        }
+
+        .group-progress {
+            font-size: 0.65rem;
+            color: var(--text-dim, #8a998a);
+            letter-spacing: 1px;
+        }
+
+        /* Active Match Banner */
+        .match-ticker {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            padding: 6px 8px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            font-size: 0.68rem;
+            min-height: 44px;
+            justify-content: center;
+        }
+
+        .match-ticker-top {
+            display: flex;
+            justify-content: space-between;
+            color: var(--text-dim, #8a998a);
+            font-size: 0.62rem;
+            letter-spacing: 0.8px;
+        }
+
+        .match-ticker-duel {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 6px;
+            font-weight: bold;
+            letter-spacing: 0.5px;
+        }
+
+        .duel-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            max-width: 42%;
+        }
+
+        .duel-score {
+            color: var(--accent-green, #39ff14);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        /* Animated Roster Track sized for 8 compact Glyph cards + cut-line gaps */
+        .roster-track {
+            position: relative;
+            height: 440px; /* 8 rows * 52px + cut-line gaps */
+            width: 100%;
+        }
+
+        /* Static Cut-Line Zone Overlays */
+        .zone-band {
+            position: absolute;
+            left: 0;
+            right: 0;
+            pointer-events: none;
+            border-left: 2px solid transparent;
+        }
+
+        .zone-direct {
+            top: 0;
+            height: 156px; /* Ranks 1-3 (3 * 52px) */
+            background: rgba(57, 255, 20, 0.045);
+            border-left-color: rgba(57, 255, 20, 0.65);
+            border-bottom: 1px dashed rgba(57, 255, 20, 0.45);
+        }
+
+        .zone-redemption {
+            top: 162px;
+            height: 208px; /* Ranks 4-7 (4 * 52px) */
+            background: rgba(255, 193, 7, 0.035);
+            border-left-color: rgba(255, 193, 7, 0.55);
+            border-bottom: 1px dashed rgba(255, 85, 85, 0.45);
+        }
+
+        .zone-elim {
+            top: 376px;
+            height: 54px; /* Rank 8 */
+            background: rgba(255, 85, 85, 0.055);
+            border-left-color: rgba(255, 85, 85, 0.65);
+        }
+
+        /* Individual Sliding Glyph Card */
+        .glyph-row {
+            position: absolute;
+            left: 0;
+            right: 0;
+            height: 48px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 0 7px;
+            background: rgba(12, 16, 14, 0.9);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+                        border-color 0.2s ease,
+                        background-color 0.2s ease;
+            will-change: transform;
+        }
+
+        .glyph-row.in-duel {
+            border-color: rgba(57, 255, 20, 0.75);
+            background: rgba(57, 255, 20, 0.11);
+            z-index: 3;
+        }
+
+        .glyph-row.rank-up {
+            box-shadow: inset 3px 0 0 #39ff14;
+        }
+
+        .glyph-row.rank-down {
+            box-shadow: inset 3px 0 0 #ff5555;
+        }
+
+        .row-left {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            flex: 1;
+        }
+
+        .rank-col {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 18px;
+            flex-shrink: 0;
+            line-height: 1;
+            gap: 2px;
+        }
+
+        .rank-badge {
+            font-size: 0.68rem;
+            font-weight: bold;
+            color: var(--text-dim, #8a998a);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .rank-1 .rank-badge, .rank-2 .rank-badge, .rank-3 .rank-badge {
+            color: var(--accent-green, #39ff14);
+        }
+
+        .rank-8 .rank-badge {
+            color: #ff5555;
+        }
+
+        .delta-arrow {
+            font-size: 0.52rem;
+            line-height: 1;
+        }
+
+        .delta-up { color: #39ff14; }
+        .delta-down { color: #ff5555; }
+        .delta-flat { color: transparent; }
+
+        .card-main {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            flex: 1;
+            gap: 2px;
+        }
+
+        .card-top-line {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            min-width: 0;
+        }
+
+        .glyph-label {
+            font-size: 0.68rem;
+            font-weight: bold;
+            letter-spacing: 0.4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            color: #ffffff;
+        }
+
+        .glyph-badges-inline {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            flex-shrink: 0;
+        }
+
+        .medal-pill {
+            display: inline-flex;
+            align-items: center;
+            font-size: 0.52rem;
+            font-weight: bold;
+            padding: 1px 3px;
+            border-radius: 2px;
+            line-height: 1;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .medal-gold {
+            color: #ffd700;
+            background: rgba(255, 215, 0, 0.14);
+            border: 1px solid rgba(255, 215, 0, 0.45);
+        }
+
+        .medal-silver {
+            color: #c0c0c0;
+            background: rgba(192, 192, 192, 0.14);
+            border: 1px solid rgba(192, 192, 192, 0.45);
+        }
+
+        .medal-bronze {
+            color: #cd7f32;
+            background: rgba(205, 127, 50, 0.14);
+            border: 1px solid rgba(205, 127, 50, 0.45);
+        }
+
+        .chevrons-mini {
+            display: inline-flex;
+            align-items: center;
+            gap: 1px;
+            margin-left: 1px;
+        }
+
+        .card-owner-line {
+            font-size: 0.56rem;
+            color: var(--text-dim, #8a998a);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            letter-spacing: 0.3px;
+        }
+
+        .row-right {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            flex-shrink: 0;
+        }
+
+        .mode-tag {
+            font-size: 0.52rem;
+            padding: 1px 4px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            letter-spacing: 0.5px;
+        }
+
+        .mode-OFFENSIVE { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.45); }
+        .mode-DEFENSIVE { color: #4dabf7; border-color: rgba(77, 171, 247, 0.45); }
+        .mode-BALANCED  { color: #adb5bd; border-color: rgba(173, 181, 189, 0.35); }
+
+        .pts-box {
+            text-align: right;
+            min-width: 40px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .pts-main {
+            font-size: 0.74rem;
+            font-weight: bold;
+            color: #ffffff;
+            line-height: 1.1;
+        }
+
+        .pts-sub {
+            font-size: 0.52rem;
+            color: var(--text-dim, #8a998a);
+            line-height: 1.1;
+        }
+
+        .glyph-pattern-box {
+            width: 34px;
+            height: 34px;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.65);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+
+        .zone-legend {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.6rem;
+            letter-spacing: 0.7px;
+            color: var(--text-dim, #8a998a);
+            padding-top: 4px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+        }
+    </style>
+</head>
+<body>
+
+<div class="outer-frame">
+    <div class="terminal-header" id="header-banner">[ SYSTEM INITIALIZED // HASHWAR GROUP STAGE TELEMETRY ]</div>
+
+    <div class="workspace layout-left" style="flex-direction: column; width: 100%;">
+        
+        <!-- Playback & Series Control Bar -->
+        <div class="replay-controls">
+            <div class="control-cluster">
+                <label for="series-input" class="telemetry-readout">SERIES:</label>
+                <input type="number" id="series-input" class="term-input" value="42" min="1">
+                <button id="btn-load" class="term-btn">LOAD</button>
+                <button id="btn-play" class="term-btn active">PAUSE</button>
+                <button id="btn-restart" class="term-btn">RESET</button>
+            </div>
+
+            <div class="control-cluster" style="flex: 1; min-width: 240px;">
+                <span class="telemetry-readout" id="step-readout">STEP <strong>0</strong> / 0</span>
+                <input type="range" id="timeline-slider" class="timeline-scrubber" min="0" max="0" value="0">
+                <span class="telemetry-readout" id="clock-readout"><strong>00:00</strong> / 01:45</span>
+            </div>
+
+            <div class="control-cluster">
+                <label for="duration-select" class="telemetry-readout">TARGET:</label>
+                <select id="duration-select" class="term-select">
+                    <option value="90">90s</option>
+                    <option value="105" selected>105s</option>
+                    <option value="120">120s</option>
+                </select>
+                <select id="speed-select" class="term-select">
+                    <option value="0.5">0.5x</option>
+                    <option value="1" selected>1.0x</option>
+                    <option value="2">2.0x</option>
+                    <option value="4">4.0x</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Four Side-by-Side Group Stage Panels -->
+        <div class="groups-grid" id="groups-grid">
+            <!-- Populated dynamically for Groups A, B, C, D -->
+        </div>
+
+    </div>
+</div>
+
+<script>
+/**
+ * HashwarGroupReplay
+ * Reconstructs cumulative match & round-by-round scores for all 4 groups (32 Glyphs)
+ * and choreographs a compressed 90–120s animated leaderboard progression with
+ * full Glyph cards (pattern preview, owner, chevrons, medals, and OFF/DEF/BAL mode).
+ * Global instance exposed as `window.hashwarReplay` for console inspection.
+ */
+class HashwarGroupReplay {
+    constructor() {
+        this.seriesId = 42;
+        this.groupsData = [];
+        this.timeline = [];
+        this.currentStep = 0;
+        this.isPlaying = false;
+        this.targetDurationSec = 105;
+        this.speedMultiplier = 1.0;
+        this.accumulatorMs = 0;
+        this.lastFrameTs = 0;
+        this.rafId = null;
+
+        // DOM references
+        this.headerEl = document.getElementById('header-banner');
+        this.gridEl = document.getElementById('groups-grid');
+        this.seriesInput = document.getElementById('series-input');
+        this.btnLoad = document.getElementById('btn-load');
+        this.btnPlay = document.getElementById('btn-play');
+        this.btnRestart = document.getElementById('btn-restart');
+        this.sliderEl = document.getElementById('timeline-slider');
+        this.stepReadout = document.getElementById('step-readout');
+        this.clockReadout = document.getElementById('clock-readout');
+        this.durationSelect = document.getElementById('duration-select');
+        this.speedSelect = document.getElementById('speed-select');
+
+        this.rowElements = new Map();
+        this.groupDomRefs = new Map();
+
+        this.bindEvents();
+    }
+
+    bindEvents() {
+        this.btnLoad.addEventListener('click', () => {
+            const val = parseInt(this.seriesInput.value, 10);
+            if (val > 0) this.loadSeries(val);
+        });
+
+        this.seriesInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') this.btnLoad.click();
+        });
+
+        this.btnPlay.addEventListener('click', () => {
+            if (this.isPlaying) {
+                this.pause();
+            } else {
+                if (this.currentStep >= this.timeline.length - 1) {
+                    this.seek(0);
+                }
+                this.play();
+            }
+        });
+
+        this.btnRestart.addEventListener('click', () => {
+            this.seek(0);
+            this.play();
+        });
+
+        this.sliderEl.addEventListener('input', (e) => {
+            this.pause();
+            this.seek(parseInt(e.target.value, 10));
+        });
+
+        this.durationSelect.addEventListener('change', (e) => {
+            this.targetDurationSec = parseInt(e.target.value, 10);
+            this.updateClockDisplay();
+        });
+
+        this.speedSelect.addEventListener('change', (e) => {
+            this.speedMultiplier = parseFloat(e.target.value);
+        });
+    }
+
+    async loadSeries(seriesId) {
+        this.pause();
+        this.seriesId = seriesId;
+        this.seriesInput.value = seriesId;
+        this.headerEl.textContent = `[ FETCHING SERIES #${seriesId} TELEMETRY... ]`;
+
+        const url = new URL(window.location);
+        url.searchParams.set('series_id', seriesId);
+        window.history.replaceState({}, '', url);
+
+        try {
+            const res = await fetch(`php/get_series_timeline-v5.php?series_id=${seriesId}`);
+            const data = await res.json();
+
+            if (!data.success) {
+                this.headerEl.textContent = `[ ERROR // ${data.error || 'FAILED TO LOAD SERIES'} ]`;
+                return;
+            }
+
+            this.groupsData = data.groups;
+            this.buildDOMPanels();
+            this.buildSynchronizedTimeline();
+
+            this.sliderEl.max = Math.max(0, this.timeline.length - 1);
+            this.seek(0);
+            this.headerEl.textContent = `[ SERIES #${seriesId} // GROUP STAGE PROGRESSION (${this.timeline.length - 1} ROUND TICKS) ]`;
+            this.play();
+        } catch (err) {
+            console.error('Series fetch failed:', err);
+            this.headerEl.textContent = `[ CONNECTION ERROR // CHECK PHP ENDPOINT ]`;
+        }
+    }
+
+    /**
+     * Renders the 16x16 Glyph pattern SVG using the exact hash color & binary
+     * encoding logic from weekly-series.php.
+     */
+    buildPatternSVG(bin, hash) {
+        if (!bin) return '';
+        const hexColor = (hash && hash.length >= 9) ? '#' + hash.substring(3, 9) : '#39ff14';
+        const cleanBin = String(bin).trim();
+        const size = 16;
+        let rects = '';
+
+        // Case 1: Pure binary string of length >= 256
+        if (/^[01]+$/.test(cleanBin) && cleanBin.length >= 256) {
+            const gridSize = Math.round(Math.sqrt(cleanBin.length));
+            for (let i = 0; i < cleanBin.length; i++) {
+                if (cleanBin[i] === '1') {
+                    const x = i % gridSize;
+                    const y = Math.floor(i / gridSize);
+                    rects += `<rect x="${x}" y="${y}" width="0.82" height="0.82" fill="${hexColor}" />`;
+                }
+            }
+            return `<svg width="30" height="30" viewBox="0 0 ${gridSize} ${gridSize}" aria-hidden="true">${rects}</svg>`;
+        }
+
+        // Case 2: RLE-style encoding (e.g., "3bo2b$..." or "b/o" tokens)
+        let row = 0;
+        let col = 0;
+        let numBuf = '';
+        for (let i = 0; i < cleanBin.length; i++) {
+            const ch = cleanBin[i];
+            if (/[0-9]/.test(ch)) {
+                numBuf += ch;
+            } else if (ch === 'b' || ch === 'o' || ch === '.' || ch === '#' || ch === '1' || ch === '0') {
+                const run = numBuf ? parseInt(numBuf, 10) : 1;
+                numBuf = '';
+                const isAlive = (ch === 'o' || ch === '#' || ch === '1');
+                if (isAlive) {
+                    for (let r = 0; r < run; r++) {
+                        rects += `<rect x="${col + r}" y="${row}" width="0.82" height="0.82" fill="${hexColor}" />`;
+                    }
+                }
+                col += run;
+            } else if (ch === '$' || ch === '/') {
+                const skip = numBuf ? parseInt(numBuf, 10) : 1;
+                numBuf = '';
+                row += skip;
+                col = 0;
+            } else if (ch === '!') {
+                break;
+            } else {
+                numBuf = '';
+            }
+        }
+
+        return `<svg width="30" height="30" viewBox="0 0 ${size} ${size}" aria-hidden="true">${rects}</svg>`;
+    }
+
+    /**
+     * Renders participation chevrons matching weekly-series.php:
+     * gold chevrons every 5 series + green chevrons for remainder.
+     */
+    buildChevronsHTML(seriesCount) {
+        const count = Number(seriesCount) || 0;
+        if (count <= 0) return '';
+
+        const golds = Math.floor(count / 5);
+        const greens = count % 5;
+        let html = '<span class="chevrons-mini" title="' + count + ' Series Participations">';
+
+        for (let i = 0; i < golds; i++) {
+            html += `<svg width="6" height="9" viewBox="0 0 7 10"><polyline points="1,1 6,5 1,9" fill="none" stroke="#f4d042" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+        }
+        for (let i = 0; i < greens; i++) {
+            html += `<svg width="5" height="9" viewBox="0 0 6 10"><polyline points="1,1 5,5 1,9" fill="none" stroke="#39ff14" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+        }
+
+        html += '</span>';
+        return html;
+    }
+
+    buildMedalsHTML(gold, silver, bronze) {
+        const g = Number(gold) || 0;
+        const s = Number(silver) || 0;
+        const b = Number(bronze) || 0;
+        let html = '';
+
+        if (g > 0) html += `<span class="medal-pill medal-gold" title="${g} Gold">★${g}</span>`;
+        if (s > 0) html += `<span class="medal-pill medal-silver" title="${s} Silver">★${s}</span>`;
+        if (b > 0) html += `<span class="medal-pill medal-bronze" title="${b} Bronze">★${b}</span>`;
+
+        return html;
+    }
+
+    buildDOMPanels() {
+        this.gridEl.innerHTML = '';
+        this.rowElements.clear();
+        this.groupDomRefs.clear();
+
+        for (const group of this.groupsData) {
+            const gLabel = group.group_label;
+            const panel = document.createElement('div');
+            panel.className = 'group-panel';
+
+            panel.innerHTML = `
+                <div class="group-header">
+                    <span class="group-title">GROUP ${gLabel}</span>
+                    <span class="group-progress" id="prog-${gLabel}">MATCH 0 / ${group.matches.length}</span>
+                </div>
+                <div class="match-ticker" id="ticker-${gLabel}">
+                    <div class="match-ticker-top">
+                        <span id="desig-${gLabel}">STANDBY</span>
+                        <span id="rnd-${gLabel}">ROUND 0/0</span>
+                    </div>
+                    <div class="match-ticker-duel">
+                        <span class="duel-name" id="p1-${gLabel}">---</span>
+                        <span class="duel-score" id="score-${gLabel}">0 : 0</span>
+                        <span class="duel-name" id="p2-${gLabel}" style="text-align:right;">---</span>
+                    </div>
+                </div>
+                <div class="roster-track" id="track-${gLabel}">
+                    <div class="zone-band zone-direct"></div>
+                    <div class="zone-band zone-redemption"></div>
+                    <div class="zone-band zone-elim"></div>
+                </div>
+                <div class="zone-legend">
+                    <span style="color:var(--accent-green,#39ff14);">#1-3 FINALE</span>
+                    <span style="color:#ffc107;">#4-7 REDEMPTION</span>
+                    <span style="color:#ff5555;">#8 OUT</span>
+                </div>
+            `;
+
+            this.gridEl.appendChild(panel);
+
+            const trackEl = panel.querySelector(`#track-${gLabel}`);
+            const glyphMap = new Map();
+
+            group.participants.forEach((p, idx) => {
+                const row = document.createElement('div');
+                row.className = `glyph-row rank-${idx + 1}`;
+                row.style.transform = `translateY(${this.getSlotY(idx)}px)`;
+
+                const modeCode = (p.mode || 'BALANCED').toUpperCase();
+                const shortMode = modeCode.slice(0, 3);
+                const ownerText = p.owner || 'SYSTEM';
+                const medalsHtml = this.buildMedalsHTML(p.gold, p.silver, p.bronze);
+                const chevronsHtml = this.buildChevronsHTML(p.series);
+                const patternSvg = this.buildPatternSVG(p.bin, p.hash);
+
+                row.innerHTML = `
+                    <div class="row-left">
+                        <div class="rank-col">
+                            <span class="rank-badge">${idx + 1}</span>
+                            <span class="delta-arrow delta-flat">•</span>
+                        </div>
+                        <div class="card-main">
+                            <div class="card-top-line">
+                                <span class="glyph-label" title="${p.glyph_name}">${p.glyph_name}</span>
+                                <span class="glyph-badges-inline">${medalsHtml}${chevronsHtml}</span>
+                            </div>
+                            <div class="card-owner-line" title="Owner: ${ownerText}">Owner: ${ownerText}</div>
+                        </div>
+                    </div>
+                    <div class="row-right">
+                        <span class="mode-tag mode-${modeCode}">${shortMode}</span>
+                        <div class="pts-box">
+                            <div class="pts-main">0</div>
+                            <div class="pts-sub">0W·0R</div>
+                        </div>
+                        <div class="glyph-pattern-box">${patternSvg}</div>
+                    </div>
+                `;
+
+                trackEl.appendChild(row);
+                glyphMap.set(p.glyph_name, row);
+            });
+
+            this.rowElements.set(gLabel, glyphMap);
+            this.groupDomRefs.set(gLabel, {
+                progEl: panel.querySelector(`#prog-${gLabel}`),
+                desigEl: panel.querySelector(`#desig-${gLabel}`),
+                rndEl: panel.querySelector(`#rnd-${gLabel}`),
+                p1El: panel.querySelector(`#p1-${gLabel}`),
+                p2El: panel.querySelector(`#p2-${gLabel}`),
+                scoreEl: panel.querySelector(`#score-${gLabel}`)
+            });
+        }
+    }
+
+    /**
+     * Computes Y-offset in pixels for rank index 0..7 (48px card + 4px gap = 52px stride),
+     * leaving visual breathing room at the #3/#4 and #7/#8 cut-lines.
+     */
+    getSlotY(rankIdx) {
+        let y = rankIdx * 52;
+        if (rankIdx >= 3) y += 6;  // Cut-line below #3
+        if (rankIdx >= 7) y += 6;  // Cut-line below #7
+        return y;
+    }
+
+    buildSynchronizedTimeline() {
+        const groupStreams = {};
+        let maxTicks = 0;
+
+        const normKey = (name) => String(name || '')
+            .replace(/\u00A0/g, ' ')
+            .trim()
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+
+        for (const group of this.groupsData) {
+            const gLabel = group.group_label;
+            const stats = new Map();
+
+            group.participants.forEach((p, seedIdx) => {
+                stats.set(normKey(p.glyph_name), {
+                    name: p.glyph_name,
+                    mode: p.mode,
+                    seedIdx,
+                    points: 0,
+                    matchWins: 0,
+                    roundWins: 0,
+                    rawScore: 0,
+                    prevRank: seedIdx
+                });
+            });
+
+            const rankRoster = () => {
+                const arr = Array.from(stats.values());
+                arr.sort((a, b) => {
+                    if (b.points !== a.points) return b.points - a.points;
+                    if (b.matchWins !== a.matchWins) return b.matchWins - a.matchWins;
+                    if (b.rawScore !== a.rawScore) return b.rawScore - a.rawScore;
+                    return a.seedIdx - b.seedIdx;
+                });
+                return arr.map((item, idx) => {
+                    const rankDelta = item.prevRank - idx;
+                    item.prevRank = idx;
+                    return {
+                        name: item.name,
+                        rank: idx,
+                        rankDelta,
+                        points: item.points,
+                        matchWins: item.matchWins,
+                        roundWins: item.roundWins,
+                        rawScore: item.rawScore
+                    };
+                });
+            };
+
+            const snapshots = [];
+            snapshots.push({
+                matchIndex: 0,
+                totalMatches: group.matches.length,
+                designation: 'INITIAL SEEDING',
+                roundLabel: 'READY',
+                p1: '---',
+                p2: '---',
+                p1CumScore: 0,
+                p2CumScore: 0,
+                activePair: [],
+                standings: rankRoster()
+            });
+
+            group.matches.forEach((match, mIdx) => {
+                const rounds = (match.rounds && match.rounds.length > 0)
+                    ? match.rounds
+                    : [{ round: 1, p1_score: 0, p2_score: 0 }];
+
+                let p1MatchPoints = 0;
+                let p2MatchPoints = 0;
+
+                rounds.forEach((rnd, rIdx) => {
+                    const isLastRound = (rIdx === rounds.length - 1);
+                    const s1 = Number(rnd.p1_score) || 0;
+                    const s2 = Number(rnd.p2_score) || 0;
+
+                    p1MatchPoints += s1;
+                    p2MatchPoints += s2;
+
+                    const g1 = stats.get(normKey(match.p1));
+                    const g2 = stats.get(normKey(match.p2));
+
+                    if (g1) {
+                        g1.rawScore += s1;
+                        g1.points += s1;
+                    }
+                    if (g2) {
+                        g2.rawScore += s2;
+                        g2.points += s2;
+                    }
+
+                    if (s1 > s2) {
+                        if (g1) g1.roundWins++;
+                    } else if (s2 > s1) {
+                        if (g2) g2.roundWins++;
+                    }
+
+                    if (isLastRound) {
+                        if (p1MatchPoints > p2MatchPoints && g1) {
+                            g1.matchWins++;
+                        } else if (p2MatchPoints > p1MatchPoints && g2) {
+                            g2.matchWins++;
+                        }
+                    }
+
+                    const fmtPts = (val) => Number.isInteger(val) ? String(val) : val.toFixed(1);
+
+                    snapshots.push({
+                        matchIndex: mIdx + 1,
+                        totalMatches: group.matches.length,
+                        designation: match.designation || `MATCH ${mIdx + 1}`,
+                        roundLabel: `RND ${rnd.round}/${rounds.length} (${fmtPts(s1)}:${fmtPts(s2)})`,
+                        p1: match.p1,
+                        p2: match.p2,
+                        p1CumScore: fmtPts(p1MatchPoints),
+                        p2CumScore: fmtPts(p2MatchPoints),
+                        activePair: [normKey(match.p1), normKey(match.p2)],
+                        standings: rankRoster()
+                    });
+                });
+            });
+
+            groupStreams[gLabel] = snapshots;
+            if (snapshots.length > maxTicks) maxTicks = snapshots.length;
+        }
+
+        this.timeline = [];
+        for (let t = 0; t < maxTicks; t++) {
+            const frame = {};
+            for (const gLabel of Object.keys(groupStreams)) {
+                const stream = groupStreams[gLabel];
+                frame[gLabel] = stream[Math.min(t, stream.length - 1)];
+            }
+            this.timeline.push(frame);
+        }
+    }
+
+    renderStep(stepIdx) {
+        if (!this.timeline.length) return;
+        const normKey = (name) => String(name || '')
+            .replace(/\u00A0/g, ' ')
+            .trim()
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+        const clamped = Math.max(0, Math.min(stepIdx, this.timeline.length - 1));
+        this.currentStep = clamped;
+        this.sliderEl.value = clamped;
+
+        const frame = this.timeline[clamped];
+
+        for (const [gLabel, state] of Object.entries(frame)) {
+            const dom = this.groupDomRefs.get(gLabel);
+            const rowsMap = this.rowElements.get(gLabel);
+            if (!dom || !rowsMap) continue;
+
+            dom.progEl.textContent = `MATCH ${state.matchIndex} / ${state.totalMatches}`;
+            dom.desigEl.textContent = state.designation;
+            dom.rndEl.textContent = state.roundLabel;
+            dom.p1El.textContent = state.p1;
+            dom.p2El.textContent = state.p2;
+            dom.scoreEl.textContent = `${state.p1CumScore} : ${state.p2CumScore}`;
+
+            for (const entry of state.standings) {
+                const rowEl = rowsMap.get(entry.name);
+                if (!rowEl) continue;
+
+                const isInDuel = state.activePair.includes(normKey(entry.name));
+                rowEl.style.transform = `translateY(${this.getSlotY(entry.rank)}px)`;
+
+                rowEl.className = `glyph-row rank-${entry.rank + 1}` +
+                    (isInDuel ? ' in-duel' : '') +
+                    (entry.rankDelta > 0 ? ' rank-up' : entry.rankDelta < 0 ? ' rank-down' : '');
+
+                rowEl.querySelector('.rank-badge').textContent = entry.rank + 1;
+
+                const arrowEl = rowEl.querySelector('.delta-arrow');
+                if (entry.rankDelta > 0) {
+                    arrowEl.textContent = '▲';
+                    arrowEl.className = 'delta-arrow delta-up';
+                } else if (entry.rankDelta < 0) {
+                    arrowEl.textContent = '▼';
+                    arrowEl.className = 'delta-arrow delta-down';
+                } else {
+                    arrowEl.textContent = '•';
+                    arrowEl.className = 'delta-arrow delta-flat';
+                }
+
+                const totalPtsDisplay = Number.isInteger(entry.points) ? entry.points : entry.points.toFixed(1);
+                rowEl.querySelector('.pts-main').textContent = totalPtsDisplay;
+                rowEl.querySelector('.pts-sub').textContent = `${entry.matchWins}W·${entry.roundWins}R`;
+            }
+        }
+
+        this.updateClockDisplay();
+    }
+
+    updateClockDisplay() {
+        const totalSteps = Math.max(1, this.timeline.length - 1);
+        this.stepReadout.innerHTML = `STEP <strong>${this.currentStep}</strong> / ${totalSteps}`;
+
+        const progress = this.currentStep / totalSteps;
+        const elapsedSec = Math.round(progress * this.targetDurationSec);
+        const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+        this.clockReadout.innerHTML = `<strong>${fmt(elapsedSec)}</strong> / ${fmt(this.targetDurationSec)}`;
+    }
+
+    seek(stepIdx) {
+        this.accumulatorMs = 0;
+        this.renderStep(stepIdx);
+    }
+
+    play() {
+        if (this.isPlaying || this.timeline.length <= 1) return;
+        this.isPlaying = true;
+        this.btnPlay.textContent = 'PAUSE';
+        this.btnPlay.classList.add('active');
+        this.lastFrameTs = performance.now();
+        this.rafId = requestAnimationFrame((ts) => this.tick(ts));
+    }
+
+    pause() {
+        this.isPlaying = false;
+        this.btnPlay.textContent = 'PLAY';
+        this.btnPlay.classList.remove('active');
+        if (this.rafId) {
+            cancelAnimationFrame(this.rafId);
+            this.rafId = null;
+        }
+    }
+
+    tick(timestamp) {
+        if (!this.isPlaying) return;
+
+        const dt = timestamp - this.lastFrameTs;
+        this.lastFrameTs = timestamp;
+        this.accumulatorMs += dt * this.speedMultiplier;
+
+        const totalSteps = Math.max(1, this.timeline.length - 1);
+        const stepIntervalMs = (this.targetDurationSec * 1000) / totalSteps;
+
+        while (this.accumulatorMs >= stepIntervalMs && this.currentStep < totalSteps) {
+            this.accumulatorMs -= stepIntervalMs;
+            this.renderStep(this.currentStep + 1);
+        }
+
+        if (this.currentStep >= totalSteps) {
+            this.pause();
+            return;
+        }
+
+        this.rafId = requestAnimationFrame((ts) => this.tick(ts));
+    }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+    const params = new URLSearchParams(window.location.search);
+    const initialSeries = parseInt(params.get('series_id'), 10) || 42;
+
+    window.hashwarReplay = new HashwarGroupReplay();
+    window.hashwarReplay.loadSeries(initialSeries);
+});
+</script>
+
+</body>
+</html>
