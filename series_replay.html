@@ -1,0 +1,2346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hashwar // Series Stage Replay</title>
+    <link rel="stylesheet" href="styles.css">
+    <style>
+        /* Replay Controls Bar */
+        .replay-controls {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px 14px;
+            padding: 10px 14px;
+            margin-bottom: 14px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(0, 0, 0, 0.35);
+        }
+
+        .control-cluster {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .cluster-divider {
+            width: 1px;
+            height: 20px;
+            background: rgba(255, 255, 255, 0.14);
+            margin: 0 2px;
+        }
+
+        .term-btn, .term-input, .term-select {
+            background: rgba(0, 0, 0, 0.65);
+            color: var(--accent-green, #39ff14);
+            border: 1px solid rgba(57, 255, 20, 0.35);
+            font-family: inherit;
+            font-size: 0.7rem;
+            padding: 5px 9px;
+            letter-spacing: 0.9px;
+            text-transform: uppercase;
+            cursor: pointer;
+            transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+
+        .term-input {
+            width: 64px;
+            text-align: center;
+            cursor: text;
+        }
+
+        .term-btn:hover:not(:disabled), .term-select:hover:not(:disabled) {
+            border-color: var(--accent-green, #39ff14);
+            background: rgba(57, 255, 20, 0.12);
+        }
+
+        .term-btn.active {
+            background: rgba(57, 255, 20, 0.22);
+            border-color: var(--accent-green, #39ff14);
+            font-weight: bold;
+            box-shadow: 0 0 8px rgba(57, 255, 20, 0.18);
+        }
+
+        .term-btn:disabled, .term-select:disabled {
+            opacity: 0.35;
+            cursor: not-allowed;
+        }
+
+        .timeline-scrubber {
+            flex: 1;
+            min-width: 160px;
+            accent-color: var(--accent-green, #39ff14);
+            cursor: pointer;
+        }
+
+        .telemetry-readout {
+            font-size: 0.7rem;
+            letter-spacing: 0.9px;
+            color: var(--text-dim, #8a998a);
+            white-space: nowrap;
+        }
+
+        .telemetry-readout strong {
+            color: var(--accent-green, #39ff14);
+        }
+
+        /* 4-Group Grid (Default Mode for Phase 1 & Phase 2) */
+        .groups-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(275px, 1fr));
+            gap: 16px;
+            width: 100%;
+        }
+
+        @media (max-width: 1320px) {
+            .groups-grid {
+                grid-template-columns: repeat(2, minmax(290px, 1fr));
+            }
+        }
+
+        @media (max-width: 680px) {
+            .groups-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        /* Single-Group 4-Column Layout: Left 2 cols = Roster/Standings, Right 2 cols = Orbit or KO Tree */
+        .groups-grid.single-group-mode {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 16px;
+            align-items: stretch;
+        }
+
+        .groups-grid.single-group-mode .group-panel {
+            grid-column: span 2;
+        }
+
+        /* Phase 3 Finale Full-Width Layout */
+        .groups-grid.finale-mode {
+            grid-template-columns: 1fr;
+            gap: 16px;
+        }
+
+        .visual-stage-panel {
+            grid-column: span 2;
+            display: flex;
+            flex-direction: column;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: radial-gradient(circle at 50% 50%, rgba(57, 255, 20, 0.045) 0%, rgba(4, 7, 6, 0.94) 74%);
+            padding: 12px 14px;
+            gap: 10px;
+            min-height: 560px;
+        }
+
+        .groups-grid.finale-mode .visual-stage-panel {
+            grid-column: span 1;
+            min-height: 640px;
+        }
+
+        @media (max-width: 1050px) {
+            .groups-grid.single-group-mode {
+                grid-template-columns: 1fr;
+            }
+            .groups-grid.single-group-mode .group-panel,
+            .visual-stage-panel {
+                grid-column: span 1;
+            }
+        }
+
+        .stage-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+            padding-bottom: 6px;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .stage-title {
+            font-size: 0.88rem;
+            font-weight: bold;
+            letter-spacing: 1.5px;
+            color: var(--accent-green, #39ff14);
+        }
+
+        .stage-meta {
+            font-size: 0.64rem;
+            letter-spacing: 0.9px;
+            color: var(--text-dim, #8a998a);
+        }
+
+        .stage-canvas-wrap {
+            position: relative;
+            flex: 1;
+            min-height: 465px;
+            width: 100%;
+            background: #030504;
+            border: 1px solid rgba(57, 255, 20, 0.16);
+            overflow: hidden;
+        }
+
+        .groups-grid.finale-mode .stage-canvas-wrap {
+            min-height: 550px;
+        }
+
+        #stage-canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .stage-footer {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 0.62rem;
+            letter-spacing: 0.7px;
+            color: var(--text-dim, #8a998a);
+            padding-top: 4px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .group-panel {
+            display: flex;
+            flex-direction: column;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(0, 0, 0, 0.3);
+            padding: 10px;
+            gap: 8px;
+        }
+
+        .group-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+            padding-bottom: 6px;
+        }
+
+        .group-title {
+            font-size: 0.9rem;
+            font-weight: bold;
+            letter-spacing: 1.5px;
+            color: var(--accent-green, #39ff14);
+        }
+
+        .group-progress {
+            font-size: 0.65rem;
+            color: var(--text-dim, #8a998a);
+            letter-spacing: 1px;
+        }
+
+        /* Active Match Banner */
+        .match-ticker {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            padding: 6px 8px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            font-size: 0.68rem;
+            min-height: 44px;
+            justify-content: center;
+        }
+
+        .match-ticker-top {
+            display: flex;
+            justify-content: space-between;
+            color: var(--text-dim, #8a998a);
+            font-size: 0.62rem;
+            letter-spacing: 0.8px;
+        }
+
+        .match-ticker-duel {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 6px;
+            font-weight: bold;
+            letter-spacing: 0.5px;
+        }
+
+        .duel-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            max-width: 42%;
+        }
+
+        .duel-score {
+            color: var(--accent-green, #39ff14);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        /* Animated Roster Track (440px for 8 Glyphs in Phase 1; 224px for 4 Glyphs in Phase 2) */
+        .roster-track {
+            position: relative;
+            height: 440px;
+            width: 100%;
+        }
+
+        .roster-track.phase-2-track {
+            height: 222px;
+        }
+
+        /* Static Cut-Line Zone Overlays */
+        .zone-band {
+            position: absolute;
+            left: 0;
+            right: 0;
+            pointer-events: none;
+            border-left: 2px solid transparent;
+        }
+
+        .zone-direct {
+            top: 0;
+            height: 156px;
+            background: rgba(57, 255, 20, 0.045);
+            border-left-color: rgba(57, 255, 20, 0.65);
+            border-bottom: 1px dashed rgba(57, 255, 20, 0.45);
+        }
+
+        .zone-redemption {
+            top: 162px;
+            height: 208px;
+            background: rgba(255, 193, 7, 0.035);
+            border-left-color: rgba(255, 193, 7, 0.55);
+            border-bottom: 1px dashed rgba(255, 85, 85, 0.45);
+        }
+
+        .zone-elim {
+            top: 376px;
+            height: 54px;
+            background: rgba(255, 85, 85, 0.055);
+            border-left-color: rgba(255, 85, 85, 0.65);
+        }
+
+        /* Phase 2 Redemption Cut-Lines (#1 advances to Finale, #2-#4 eliminated) */
+        .zone-p2-advance {
+            top: 0;
+            height: 52px;
+            background: rgba(57, 255, 20, 0.065);
+            border-left-color: rgba(57, 255, 20, 0.75);
+            border-bottom: 1px dashed rgba(57, 255, 20, 0.5);
+        }
+
+        .zone-p2-out {
+            top: 58px;
+            height: 156px;
+            background: rgba(255, 85, 85, 0.04);
+            border-left-color: rgba(255, 85, 85, 0.55);
+        }
+
+        /* Individual Sliding Glyph Card */
+        .glyph-row {
+            position: absolute;
+            left: 0;
+            right: 0;
+            height: 48px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 0 7px;
+            background: rgba(12, 16, 14, 0.9);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+                        border-color 0.2s ease,
+                        background-color 0.2s ease,
+                        opacity 0.25s ease;
+            will-change: transform;
+        }
+
+        .glyph-row.in-duel {
+            border-color: rgba(57, 255, 20, 0.75);
+            background: rgba(57, 255, 20, 0.11);
+            z-index: 3;
+        }
+
+        .glyph-row.ko-eliminated {
+            opacity: 0.52;
+            border-color: rgba(255, 85, 85, 0.28);
+        }
+
+        .glyph-row.rank-up {
+            box-shadow: inset 3px 0 0 #39ff14;
+        }
+
+        .glyph-row.rank-down {
+            box-shadow: inset 3px 0 0 #ff5555;
+        }
+
+        .row-left {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            flex: 1;
+        }
+
+        .rank-col {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 18px;
+            flex-shrink: 0;
+            line-height: 1;
+            gap: 2px;
+        }
+
+        .rank-badge {
+            font-size: 0.68rem;
+            font-weight: bold;
+            color: var(--text-dim, #8a998a);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .phase-1-mode .rank-1 .rank-badge,
+        .phase-1-mode .rank-2 .rank-badge,
+        .phase-1-mode .rank-3 .rank-badge,
+        .phase-2-mode .rank-1 .rank-badge {
+            color: var(--accent-green, #39ff14);
+        }
+
+        .phase-1-mode .rank-8 .rank-badge,
+        .phase-2-mode .ko-eliminated .rank-badge {
+            color: #ff5555;
+        }
+
+        .delta-arrow {
+            font-size: 0.52rem;
+            line-height: 1;
+        }
+
+        .delta-up { color: #39ff14; }
+        .delta-down { color: #ff5555; }
+        .delta-flat { color: transparent; }
+
+        .card-main {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            flex: 1;
+            gap: 2px;
+        }
+
+        .card-top-line {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            min-width: 0;
+        }
+
+        .glyph-label {
+            font-size: 0.68rem;
+            font-weight: bold;
+            letter-spacing: 0.4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            color: #ffffff;
+        }
+
+        .glyph-badges-inline {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            flex-shrink: 0;
+        }
+
+        .medal-pill {
+            display: inline-flex;
+            align-items: center;
+            font-size: 0.52rem;
+            font-weight: bold;
+            padding: 1px 3px;
+            border-radius: 2px;
+            line-height: 1;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .medal-gold {
+            color: #ffd700;
+            background: rgba(255, 215, 0, 0.14);
+            border: 1px solid rgba(255, 215, 0, 0.45);
+        }
+
+        .medal-silver {
+            color: #c0c0c0;
+            background: rgba(192, 192, 192, 0.14);
+            border: 1px solid rgba(192, 192, 192, 0.45);
+        }
+
+        .medal-bronze {
+            color: #cd7f32;
+            background: rgba(205, 127, 50, 0.14);
+            border: 1px solid rgba(205, 127, 50, 0.45);
+        }
+
+        .chevrons-mini {
+            display: inline-flex;
+            align-items: center;
+            gap: 1px;
+            margin-left: 1px;
+        }
+
+        .card-owner-line {
+            font-size: 0.56rem;
+            color: var(--text-dim, #8a998a);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            letter-spacing: 0.3px;
+        }
+
+        .row-right {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            flex-shrink: 0;
+        }
+
+        .mode-tag {
+            font-size: 0.52rem;
+            padding: 1px 4px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            letter-spacing: 0.5px;
+        }
+
+        .mode-OFFENSIVE { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.45); }
+        .mode-DEFENSIVE { color: #4dabf7; border-color: rgba(77, 171, 247, 0.45); }
+        .mode-BALANCED  { color: #adb5bd; border-color: rgba(173, 181, 189, 0.35); }
+
+        .pts-box {
+            text-align: right;
+            min-width: 40px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .pts-main {
+            font-size: 0.74rem;
+            font-weight: bold;
+            color: #ffffff;
+            line-height: 1.1;
+        }
+
+        .pts-sub {
+            font-size: 0.52rem;
+            color: var(--text-dim, #8a998a);
+            line-height: 1.1;
+        }
+
+        .glyph-pattern-box {
+            width: 34px;
+            height: 34px;
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, 0.65);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+
+        .zone-legend {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.6rem;
+            letter-spacing: 0.7px;
+            color: var(--text-dim, #8a998a);
+            padding-top: 4px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+        }
+    </style>
+</head>
+<body>
+
+<div class="outer-frame">
+    <div class="terminal-header" id="header-banner">[ SYSTEM INITIALIZED // HASHWAR SERIES TELEMETRY ]</div>
+
+    <div class="workspace layout-left" style="flex-direction: column; width: 100%;">
+        
+        <!-- Playback, Series, Layout & Phase Control Bar -->
+        <div class="replay-controls">
+            <div class="control-cluster">
+                <label for="series-input" class="telemetry-readout">SERIES:</label>
+                <input type="number" id="series-input" class="term-input" value="42" min="1">
+                <button id="btn-load" class="term-btn">LOAD</button>
+                <button id="btn-play" class="term-btn active">PAUSE</button>
+                <button id="btn-restart" class="term-btn">RESET</button>
+            </div>
+
+            <div class="cluster-divider"></div>
+
+            <!-- Dimension 1: Layout Mode (4-Group Side-by-Side vs Single Group A-D) -->
+            <div class="control-cluster" role="group" aria-label="Layout Mode">
+                <span class="telemetry-readout">VIEW:</span>
+                <button id="btn-view-all" class="term-btn active" data-view="all">4 GROUPS</button>
+                <button id="btn-view-single" class="term-btn" data-view="single">SINGLE GROUP</button>
+                <select id="group-select" class="term-select" aria-label="Select Group" disabled>
+                    <option value="A">GRP A</option>
+                    <option value="B">GRP B</option>
+                    <option value="C">GRP C</option>
+                    <option value="D">GRP D</option>
+                </select>
+            </div>
+
+            <div class="cluster-divider"></div>
+
+            <!-- Dimension 2: Weekly Series Phase -->
+            <div class="control-cluster" role="group" aria-label="Series Phase">
+                <span class="telemetry-readout">PHASE:</span>
+                <button id="btn-phase-1" class="term-btn active" data-phase="1">P1 // GROUPS</button>
+                <button id="btn-phase-2" class="term-btn" data-phase="2">P2 // REDEMPTION KO</button>
+                <button id="btn-phase-3" class="term-btn" data-phase="3">P3 // FINALE KO</button>
+            </div>
+
+            <div class="control-cluster" style="flex: 1; min-width: 210px;">
+                <span class="telemetry-readout" id="step-readout">STEP <strong>0</strong> / 0</span>
+                <input type="range" id="timeline-slider" class="timeline-scrubber" min="0" max="0" value="0">
+                <span class="telemetry-readout" id="clock-readout"><strong>00:00</strong> / 01:45</span>
+            </div>
+
+            <div class="control-cluster">
+                <label for="duration-select" class="telemetry-readout">TARGET:</label>
+                <select id="duration-select" class="term-select">
+                    <option value="45">45s</option>
+                    <option value="90">90s</option>
+                    <option value="105" selected>105s</option>
+                    <option value="120">120s</option>
+                </select>
+                <select id="speed-select" class="term-select">
+                    <option value="0.5">0.5x</option>
+                    <option value="1" selected>1.0x</option>
+                    <option value="2">2.0x</option>
+                    <option value="4">4.0x</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- Main Stage Grid -->
+        <div class="groups-grid" id="groups-grid">
+            <!-- Populated dynamically -->
+        </div>
+
+    </div>
+</div>
+
+<script>
+/**
+ * HashwarSeriesReplay
+ * Supports all 3 phases of a Hashwar weekly series:
+ * - Phase 1: 4 Groups of 8 Glyphs (Round-Robin) -> 4-Groups view OR Single-Group + Circular Orbit visualizer
+ * - Phase 2: Redemption Day KO (4 Groups of 4 Glyphs, 3 matches of 4 rounds each) -> 4-Groups view OR Single-Group + 4-Glyph KO Bracket visualizer
+ * - Phase 3: Weekly Finale KO (16 Glyphs, group_label 'F', symmetric left/right binary tree populated top-down on left then top-down on right)
+ */
+class HashwarSeriesReplay {
+    constructor() {
+        this.seriesId = 42;
+        this.phaseId = 1; // 1 = Phase 1 (Groups), 2 = Phase 2 (Redemption KO), 3 = Phase 3 (Finale KO)
+        this.groupsData = [];
+        this.timeline = [];
+        this.currentStep = 0;
+        this.isPlaying = false;
+        this.targetDurationSec = 105;
+        this.speedMultiplier = 1.0;
+        this.accumulatorMs = 0;
+        this.lastFrameTs = 0;
+        this.rafId = null;
+
+        // Dimension 1: 'all' (4 groups side-by-side) | 'single' (selected group + visualizer)
+        this.viewMode = 'all';
+        this.selectedGroup = 'A';
+
+        // Live toroidal Game of Life simulation state for Phase 1 circular orbit portals
+        this.ringSimMap = new Map();
+        this.ringStepTimerMs = 0;
+        this.stageCanvas = null;
+        this.stageCtx = null;
+
+        // DOM references
+        this.headerEl = document.getElementById('header-banner');
+        this.gridEl = document.getElementById('groups-grid');
+        this.seriesInput = document.getElementById('series-input');
+        this.btnLoad = document.getElementById('btn-load');
+        this.btnPlay = document.getElementById('btn-play');
+        this.btnRestart = document.getElementById('btn-restart');
+        this.btnViewAll = document.getElementById('btn-view-all');
+        this.btnViewSingle = document.getElementById('btn-view-single');
+        this.groupSelect = document.getElementById('group-select');
+        this.phaseButtons = Array.from(document.querySelectorAll('[data-phase]'));
+        this.sliderEl = document.getElementById('timeline-slider');
+        this.stepReadout = document.getElementById('step-readout');
+        this.clockReadout = document.getElementById('clock-readout');
+        this.durationSelect = document.getElementById('duration-select');
+        this.speedSelect = document.getElementById('speed-select');
+
+        this.rowElements = new Map();
+        this.groupDomRefs = new Map();
+
+        this.bindEvents();
+    }
+
+    normKey(name) {
+        return String(name || '')
+            .replace(/\u00A0/g, ' ')
+            .trim()
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+    }
+
+    bindEvents() {
+        this.btnLoad.addEventListener('click', () => {
+            const val = parseInt(this.seriesInput.value, 10);
+            if (val > 0) this.loadSeries(val, this.phaseId);
+        });
+
+        this.seriesInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') this.btnLoad.click();
+        });
+
+        this.btnPlay.addEventListener('click', () => {
+            if (this.isPlaying) {
+                this.pause();
+            } else {
+                if (this.currentStep >= this.timeline.length - 1) {
+                    this.seek(0);
+                }
+                this.play();
+            }
+        });
+
+        this.btnRestart.addEventListener('click', () => {
+            this.seek(0);
+            this.play();
+        });
+
+        this.btnViewAll.addEventListener('click', () => {
+            if (this.phaseId === 3) return;
+            this.setViewMode('all');
+        });
+
+        this.btnViewSingle.addEventListener('click', () => {
+            if (this.phaseId === 3) return;
+            this.setViewMode('single');
+        });
+
+        this.groupSelect.addEventListener('change', (e) => {
+            this.setSelectedGroup(e.target.value);
+        });
+
+        this.phaseButtons.forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const p = parseInt(btn.dataset.phase, 10);
+                if (p !== this.phaseId) {
+                    this.loadSeries(this.seriesId, p);
+                }
+            });
+        });
+
+        this.sliderEl.addEventListener('input', (e) => {
+            this.pause();
+            this.seek(parseInt(e.target.value, 10));
+        });
+
+        this.durationSelect.addEventListener('change', (e) => {
+            this.targetDurationSec = parseInt(e.target.value, 10);
+            this.updateClockDisplay();
+        });
+
+        this.speedSelect.addEventListener('change', (e) => {
+            this.speedMultiplier = parseFloat(e.target.value);
+        });
+
+        window.addEventListener('resize', () => {
+            if (this.hasCanvasStage()) {
+                this.resizeStageCanvas();
+                this.renderVisualStage();
+            }
+        });
+    }
+
+    hasCanvasStage() {
+        return this.phaseId === 3 || (this.viewMode === 'single' && (this.phaseId === 1 || this.phaseId === 2));
+    }
+
+    syncUrlParams() {
+        const url = new URL(window.location);
+        url.searchParams.set('series_id', this.seriesId);
+        url.searchParams.set('phaseId', this.phaseId);
+        url.searchParams.delete('phase');
+        url.searchParams.set('view', this.viewMode);
+        url.searchParams.set('group', this.selectedGroup);
+        window.history.replaceState({}, '', url);
+    }
+
+    updateControlStates() {
+        const isFinale = (this.phaseId === 3);
+
+        this.phaseButtons.forEach((btn) => {
+            btn.classList.toggle('active', parseInt(btn.dataset.phase, 10) === this.phaseId);
+        });
+
+        this.btnViewAll.disabled = isFinale;
+        this.btnViewSingle.disabled = isFinale;
+        this.btnViewAll.classList.toggle('active', !isFinale && this.viewMode === 'all');
+        this.btnViewSingle.classList.toggle('active', !isFinale && this.viewMode === 'single');
+        this.groupSelect.disabled = isFinale || (this.viewMode !== 'single');
+    }
+
+    setViewMode(mode) {
+        this.viewMode = (mode === 'single') ? 'single' : 'all';
+        this.updateControlStates();
+        this.syncUrlParams();
+
+        if (this.groupsData.length > 0 && this.phaseId !== 3) {
+            this.buildDOMPanels();
+            this.renderStep(this.currentStep);
+        }
+    }
+
+    setSelectedGroup(gLabel) {
+        const upper = String(gLabel || 'A').toUpperCase();
+        const available = this.groupsData.map((g) => g.group_label);
+        if (available.length > 0 && !available.includes(upper)) {
+            this.selectedGroup = available[0];
+        } else {
+            this.selectedGroup = upper;
+        }
+        this.groupSelect.value = this.selectedGroup;
+        this.syncUrlParams();
+
+        if (this.groupsData.length > 0 && this.phaseId !== 3 && this.viewMode === 'single') {
+            this.buildDOMPanels();
+            this.renderStep(this.currentStep);
+        }
+    }
+
+    getVisibleGroups() {
+        if (this.phaseId === 3) {
+            return this.groupsData.slice(0, 1);
+        }
+        if (this.viewMode === 'single') {
+            const match = this.groupsData.find((g) => g.group_label === this.selectedGroup);
+            return match ? [match] : this.groupsData.slice(0, 1);
+        }
+        return this.groupsData;
+    }
+
+    getPhaseLabel(phaseId) {
+        if (phaseId === 2) return 'PHASE 2 // REDEMPTION DAY KNOCK-OUT';
+        if (phaseId === 3) return 'PHASE 3 // WEEKLY FINALE (16-GLYPH KO)';
+        return 'PHASE 1 // GROUP STAGE';
+    }
+
+    async loadSeries(seriesId, phaseId = this.phaseId) {
+        this.pause();
+        this.seriesId = seriesId;
+        this.phaseId = [1, 2, 3].includes(phaseId) ? phaseId : 1;
+        this.seriesInput.value = seriesId;
+        this.updateControlStates();
+        this.syncUrlParams();
+
+        this.headerEl.textContent = `[ FETCHING SERIES #${seriesId} // ${this.getPhaseLabel(this.phaseId)}... ]`;
+
+        try {
+            const res = await fetch(`php/get_series_timeline-v6.php?series_id=${seriesId}&phaseId=${this.phaseId}`);
+            const data = await res.json();
+
+            if (!data.success) {
+                this.groupsData = [];
+                this.timeline = [];
+                this.gridEl.innerHTML = '';
+                this.headerEl.textContent = `[ ERROR // ${data.error || 'FAILED TO LOAD TELEMETRY'} ]`;
+                return;
+            }
+
+            this.groupsData = data.groups || [];
+            this.groupSelect.innerHTML = '';
+            this.groupsData.forEach((g) => {
+                const opt = document.createElement('option');
+                opt.value = g.group_label;
+                opt.textContent = this.phaseId === 3 ? 'FINALE (F)' : `GRP ${g.group_label}`;
+                this.groupSelect.appendChild(opt);
+            });
+
+            if (this.groupsData.length > 0 && this.phaseId !== 3) {
+                const hasSelected = this.groupsData.some((g) => g.group_label === this.selectedGroup);
+                if (!hasSelected) {
+                    this.selectedGroup = this.groupsData[0].group_label;
+                }
+                this.groupSelect.value = this.selectedGroup;
+            }
+
+            this.buildSynchronizedTimeline();
+            this.sliderEl.max = Math.max(0, this.timeline.length - 1);
+
+            this.buildDOMPanels();
+            this.seek(0);
+            this.headerEl.textContent = `[ SERIES #${seriesId} // ${this.getPhaseLabel(this.phaseId)} (${Math.max(0, this.timeline.length - 1)} ROUND TICKS) ]`;
+            this.play();
+        } catch (err) {
+            console.error('Series fetch failed:', err);
+            this.headerEl.textContent = `[ CONNECTION ERROR // CHECK PHP ENDPOINT ]`;
+        }
+    }
+
+    /**
+     * Parses a 16x16 grid of 0/1 cells from raw binary or RLE string.
+     */
+    parsePatternGrid16(bin, size = 16) {
+        const grid = new Uint8Array(size * size);
+        if (!bin) return grid;
+
+        const cleanBin = String(bin).trim();
+        if (!cleanBin) return grid;
+
+        if (/^[01]+$/.test(cleanBin)) {
+            const srcSize = Math.max(1, Math.round(Math.sqrt(cleanBin.length)));
+            for (let y = 0; y < size; y++) {
+                const sy = Math.min(srcSize - 1, Math.floor((y * srcSize) / size));
+                for (let x = 0; x < size; x++) {
+                    const sx = Math.min(srcSize - 1, Math.floor((x * srcSize) / size));
+                    if (cleanBin[sy * srcSize + sx] === '1') {
+                        grid[y * size + x] = 1;
+                    }
+                }
+            }
+            return grid;
+        }
+
+        let row = 0;
+        let col = 0;
+        let numBuf = '';
+        for (let i = 0; i < cleanBin.length; i++) {
+            const ch = cleanBin[i];
+            if (/[0-9]/.test(ch)) {
+                numBuf += ch;
+            } else if (ch === 'b' || ch === 'o' || ch === '.' || ch === '#' || ch === '1' || ch === '0') {
+                const run = numBuf ? parseInt(numBuf, 10) : 1;
+                numBuf = '';
+                const isAlive = (ch === 'o' || ch === '#' || ch === '1');
+                if (isAlive) {
+                    for (let r = 0; r < run; r++) {
+                        const gx = ((col + r) % size + size) % size;
+                        const gy = ((row) % size + size) % size;
+                        grid[gy * size + gx] = 1;
+                    }
+                }
+                col += run;
+            } else if (ch === '$' || ch === '/') {
+                const skip = numBuf ? parseInt(numBuf, 10) : 1;
+                numBuf = '';
+                row += skip;
+                col = 0;
+            } else if (ch === '!') {
+                break;
+            } else {
+                numBuf = '';
+            }
+        }
+        return grid;
+    }
+
+    getGlyphColor(hash) {
+        if (hash && typeof hash === 'string') {
+            const cleaned = hash.replace(/^#/, '');
+            if (cleaned.length >= 9) {
+                return '#' + cleaned.substring(3, 9);
+            }
+            if (cleaned.length >= 6) {
+                return '#' + cleaned.substring(0, 6);
+            }
+        }
+        return '#39ff14';
+    }
+
+    buildPatternSVG(bin, hash) {
+        if (!bin) return '';
+        const hexColor = this.getGlyphColor(hash);
+        const cleanBin = String(bin).trim();
+        const size = 16;
+        let rects = '';
+
+        if (/^[01]+$/.test(cleanBin) && cleanBin.length >= 256) {
+            const gridSize = Math.round(Math.sqrt(cleanBin.length));
+            for (let i = 0; i < cleanBin.length; i++) {
+                if (cleanBin[i] === '1') {
+                    const x = i % gridSize;
+                    const y = Math.floor(i / gridSize);
+                    rects += `<rect x="${x}" y="${y}" width="0.82" height="0.82" fill="${hexColor}" />`;
+                }
+            }
+            return `<svg width="30" height="30" viewBox="0 0 ${gridSize} ${gridSize}" aria-hidden="true">${rects}</svg>`;
+        }
+
+        const grid = this.parsePatternGrid16(cleanBin, size);
+        for (let y = 0; y < size; y++) {
+            for (let x = 0; x < size; x++) {
+                if (grid[y * size + x]) {
+                    rects += `<rect x="${x}" y="${y}" width="0.82" height="0.82" fill="${hexColor}" />`;
+                }
+            }
+        }
+
+        return `<svg width="30" height="30" viewBox="0 0 ${size} ${size}" aria-hidden="true">${rects}</svg>`;
+    }
+
+    buildChevronsHTML(seriesCount) {
+        const count = Number(seriesCount) || 0;
+        if (count <= 0) return '';
+
+        const golds = Math.floor(count / 5);
+        const greens = count % 5;
+        let html = '<span class="chevrons-mini" title="' + count + ' Series Participations">';
+
+        for (let i = 0; i < golds; i++) {
+            html += `<svg width="6" height="9" viewBox="0 0 7 10"><polyline points="1,1 6,5 1,9" fill="none" stroke="#f4d042" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+        }
+        for (let i = 0; i < greens; i++) {
+            html += `<svg width="5" height="9" viewBox="0 0 6 10"><polyline points="1,1 5,5 1,9" fill="none" stroke="#39ff14" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+        }
+
+        html += '</span>';
+        return html;
+    }
+
+    buildMedalsHTML(gold, silver, bronze) {
+        const g = Number(gold) || 0;
+        const s = Number(silver) || 0;
+        const b = Number(bronze) || 0;
+        let html = '';
+
+        if (g > 0) html += `<span class="medal-pill medal-gold" title="${g} Gold">★${g}</span>`;
+        if (s > 0) html += `<span class="medal-pill medal-silver" title="${s} Silver">★${s}</span>`;
+        if (b > 0) html += `<span class="medal-pill medal-bronze" title="${b} Bronze">★${b}</span>`;
+
+        return html;
+    }
+
+    initRingSimForGroup(group) {
+        this.ringSimMap.clear();
+        const size = 16;
+
+        (group.participants || []).forEach((p, idx) => {
+            const key = this.normKey(p.glyph_name);
+            const seedGrid = this.parsePatternGrid16(p.bin, size);
+            let alive = 0;
+            for (let i = 0; i < seedGrid.length; i++) {
+                if (seedGrid[i]) alive++;
+            }
+
+            this.ringSimMap.set(key, {
+                name: p.glyph_name,
+                seedIdx: idx,
+                color: this.getGlyphColor(p.hash),
+                size,
+                grid: seedGrid.slice(),
+                seedGrid,
+                gen: 0,
+                pop: alive,
+                minPop: alive,
+                maxPop: alive
+            });
+        });
+    }
+
+    stepToroidalGoL(sim) {
+        const N = sim.size;
+        const cur = sim.grid;
+        const next = new Uint8Array(N * N);
+        let alive = 0;
+
+        for (let y = 0; y < N; y++) {
+            const ym = (y - 1 + N) % N;
+            const yp = (y + 1) % N;
+            for (let x = 0; x < N; x++) {
+                const xm = (x - 1 + N) % N;
+                const xp = (x + 1) % N;
+
+                const nbs =
+                    cur[ym * N + xm] + cur[ym * N + x] + cur[ym * N + xp] +
+                    cur[y * N + xm]  +                    cur[y * N + xp] +
+                    cur[yp * N + xm] + cur[yp * N + x] + cur[yp * N + xp];
+
+                const isAlive = cur[y * N + x] === 1;
+                const survives = isAlive ? (nbs === 2 || nbs === 3) : (nbs === 3);
+                if (survives) {
+                    next[y * N + x] = 1;
+                    alive++;
+                }
+            }
+        }
+
+        sim.grid = next;
+        sim.gen += 1;
+        sim.pop = alive;
+        if (alive < sim.minPop) sim.minPop = alive;
+        if (alive > sim.maxPop) sim.maxPop = alive;
+
+        if (alive === 0 && sim.gen > 4) {
+            sim.grid = sim.seedGrid.slice();
+            let reAlive = 0;
+            for (let i = 0; i < sim.grid.length; i++) {
+                if (sim.grid[i]) reAlive++;
+            }
+            sim.gen = 0;
+            sim.pop = reAlive;
+            sim.minPop = reAlive;
+            sim.maxPop = reAlive;
+        }
+    }
+
+    advanceRingSim(steps = 1) {
+        if (!this.ringSimMap.size) return;
+        for (let s = 0; s < steps; s++) {
+            this.ringSimMap.forEach((sim) => this.stepToroidalGoL(sim));
+        }
+    }
+
+    buildDOMPanels() {
+        this.gridEl.innerHTML = '';
+        this.rowElements.clear();
+        this.groupDomRefs.clear();
+        this.stageCanvas = null;
+        this.stageCtx = null;
+
+        const visibleGroups = this.getVisibleGroups();
+        const isFinale = (this.phaseId === 3);
+        const isSingle = (!isFinale && this.viewMode === 'single');
+
+        this.gridEl.classList.toggle('single-group-mode', isSingle);
+        this.gridEl.classList.toggle('finale-mode', isFinale);
+        this.gridEl.classList.toggle('phase-1-mode', this.phaseId === 1);
+        this.gridEl.classList.toggle('phase-2-mode', this.phaseId === 2);
+
+        // Phase 1 & Phase 2: Render group roster panels (all 4 in 'all' view, or selected 1 in 'single' view)
+        if (!isFinale) {
+            for (const group of visibleGroups) {
+                const gLabel = group.group_label;
+                const panel = document.createElement('div');
+                panel.className = 'group-panel';
+
+                const trackClass = this.phaseId === 2 ? 'roster-track phase-2-track' : 'roster-track';
+                const zonesHtml = this.phaseId === 2
+                    ? `<div class="zone-band zone-p2-advance"></div>
+                       <div class="zone-band zone-p2-out"></div>`
+                    : `<div class="zone-band zone-direct"></div>
+                       <div class="zone-band zone-redemption"></div>
+                       <div class="zone-band zone-elim"></div>`;
+
+                const legendHtml = this.phaseId === 2
+                    ? `<span style="color:var(--accent-green,#39ff14);">#1 ADVANCES TO FINALE</span>
+                       <span style="color:#ff5555;">#2-4 ELIMINATED</span>`
+                    : `<span style="color:var(--accent-green,#39ff14);">#1-3 FINALE</span>
+                       <span style="color:#ffc107;">#4-7 REDEMPTION</span>
+                       <span style="color:#ff5555;">#8 OUT</span>`;
+
+                panel.innerHTML = `
+                    <div class="group-header">
+                        <span class="group-title">GROUP ${gLabel}</span>
+                        <span class="group-progress" id="prog-${gLabel}">MATCH 0 / ${group.matches.length}</span>
+                    </div>
+                    <div class="match-ticker" id="ticker-${gLabel}">
+                        <div class="match-ticker-top">
+                            <span id="desig-${gLabel}">STANDBY</span>
+                            <span id="rnd-${gLabel}">ROUND 0/0</span>
+                        </div>
+                        <div class="match-ticker-duel">
+                            <span class="duel-name" id="p1-${gLabel}">---</span>
+                            <span class="duel-score" id="score-${gLabel}">0 : 0</span>
+                            <span class="duel-name" id="p2-${gLabel}" style="text-align:right;">---</span>
+                        </div>
+                    </div>
+                    <div class="${trackClass}" id="track-${gLabel}">
+                        ${zonesHtml}
+                    </div>
+                    <div class="zone-legend">
+                        ${legendHtml}
+                    </div>
+                `;
+
+                this.gridEl.appendChild(panel);
+
+                const trackEl = panel.querySelector(`#track-${gLabel}`);
+                const glyphMap = new Map();
+
+                group.participants.forEach((p, idx) => {
+                    const row = document.createElement('div');
+                    row.className = `glyph-row rank-${idx + 1}`;
+                    row.style.transform = `translateY(${this.getSlotY(idx)}px)`;
+
+                    const modeCode = (p.mode || 'BALANCED').toUpperCase();
+                    const shortMode = modeCode.slice(0, 3);
+                    const ownerText = p.owner || 'SYSTEM';
+                    const medalsHtml = this.buildMedalsHTML(p.gold, p.silver, p.bronze);
+                    const chevronsHtml = this.buildChevronsHTML(p.series);
+                    const patternSvg = this.buildPatternSVG(p.bin, p.hash);
+
+                    row.innerHTML = `
+                        <div class="row-left">
+                            <div class="rank-col">
+                                <span class="rank-badge">${idx + 1}</span>
+                                <span class="delta-arrow delta-flat">•</span>
+                            </div>
+                            <div class="card-main">
+                                <div class="card-top-line">
+                                    <span class="glyph-label" title="${p.glyph_name}">${p.glyph_name}</span>
+                                    <span class="glyph-badges-inline">${medalsHtml}${chevronsHtml}</span>
+                                </div>
+                                <div class="card-owner-line" title="Owner: ${ownerText}">Owner: ${ownerText}</div>
+                            </div>
+                        </div>
+                        <div class="row-right">
+                            <span class="mode-tag mode-${modeCode}">${shortMode}</span>
+                            <div class="pts-box">
+                                <div class="pts-main">0</div>
+                                <div class="pts-sub">0W·0R</div>
+                            </div>
+                            <div class="glyph-pattern-box">${patternSvg}</div>
+                        </div>
+                    `;
+
+                    trackEl.appendChild(row);
+                    glyphMap.set(p.glyph_name, row);
+                });
+
+                this.rowElements.set(gLabel, glyphMap);
+                this.groupDomRefs.set(gLabel, {
+                    progEl: panel.querySelector(`#prog-${gLabel}`),
+                    desigEl: panel.querySelector(`#desig-${gLabel}`),
+                    rndEl: panel.querySelector(`#rnd-${gLabel}`),
+                    p1El: panel.querySelector(`#p1-${gLabel}`),
+                    p2El: panel.querySelector(`#p2-${gLabel}`),
+                    scoreEl: panel.querySelector(`#score-${gLabel}`)
+                });
+            }
+        }
+
+        // Right 2 columns in Single-Group mode (Phase 1 Orbit OR Phase 2 KO Tree) OR Full Width in Phase 3 Finale KO Tree
+        if (this.hasCanvasStage() && visibleGroups.length > 0) {
+            const activeGroup = visibleGroups[0];
+            if (this.phaseId === 1) {
+                this.initRingSimForGroup(activeGroup);
+            }
+
+            let titleText = '';
+            let metaText = '';
+            let footerLeft = '';
+
+            if (this.phaseId === 1) {
+                titleText = `ROUND-ROBIN ORBIT // GROUP ${activeGroup.group_label}`;
+                metaText = '8 GLYPHS · 28 PAIRS';
+                footerLeft = '▲ SLOT A CLOCK · <span style="color:#4dabf7;">— HOME ONLY</span> · <span style="color:#ffd43b;">— BOTH LEGS</span>';
+            } else if (this.phaseId === 2) {
+                titleText = `REDEMPTION KO BRACKET // GROUP ${activeGroup.group_label}`;
+                metaText = '4 GLYPHS · 3 MATCHES · 4 ROUNDS';
+                footerLeft = 'SEMIFINALS → GROUP REDEMPTION FINAL · WINNER ADVANCES TO FINALE';
+            } else {
+                titleText = `WEEKLY FINALE BRACKET // SERIES #${this.seriesId}`;
+                metaText = '16 GLYPHS · SYMMETRIC KNOCK-OUT TREE';
+                footerLeft = 'LEFT BRACKET (SEEDS 1–8) & RIGHT BRACKET (SEEDS 9–16) → GRAND FINAL';
+            }
+
+            const stagePanel = document.createElement('div');
+            stagePanel.className = 'visual-stage-panel';
+            stagePanel.innerHTML = `
+                <div class="stage-header">
+                    <span class="stage-title">${titleText}</span>
+                    <span class="stage-meta" id="stage-status-meta">${metaText}</span>
+                </div>
+                <div class="stage-canvas-wrap" id="stage-canvas-wrap">
+                    <canvas id="stage-canvas"></canvas>
+                </div>
+                <div class="stage-footer">
+                    <span>${footerLeft}</span>
+                    <span id="stage-duel-readout" style="color:var(--accent-green,#39ff14);">ACTIVE DUEL: STANDBY</span>
+                </div>
+            `;
+            this.gridEl.appendChild(stagePanel);
+
+            this.stageCanvas = document.getElementById('stage-canvas');
+            this.stageCtx = this.stageCanvas.getContext('2d');
+            this.resizeStageCanvas();
+        }
+    }
+
+    resizeStageCanvas() {
+        if (!this.stageCanvas) return;
+        const wrap = this.stageCanvas.parentElement;
+        if (!wrap) return;
+        const rect = wrap.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(300, Math.floor(rect.width));
+        const h = Math.max(420, Math.floor(rect.height));
+
+        this.stageCanvas.width = Math.floor(w * dpr);
+        this.stageCanvas.height = Math.floor(h * dpr);
+        this.stageCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    renderVisualStage() {
+        if (!this.stageCanvas || !this.stageCtx) return;
+        if (this.phaseId === 1 && this.viewMode === 'single') {
+            this.renderRoundRobinRing();
+        } else if (this.phaseId === 2 && this.viewMode === 'single') {
+            this.renderPhase2Bracket();
+        } else if (this.phaseId === 3) {
+            this.renderPhase3FinaleBracket();
+        }
+    }
+
+    /**
+     * Phase 1 Single-Group Visualizer: Circular 8-Glyph Round-Robin Orbit
+     */
+    renderRoundRobinRing() {
+        const ctx = this.stageCtx;
+        const dpr = window.devicePixelRatio || 1;
+        const w = this.stageCanvas.width / dpr;
+        const h = this.stageCanvas.height / dpr;
+
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#030504';
+        ctx.fillRect(0, 0, w, h);
+
+        const group = this.getVisibleGroups()[0];
+        if (!group) return;
+
+        const frame = this.timeline[this.currentStep] || {};
+        const state = frame[group.group_label];
+        const activePair = state ? state.activePair : [];
+        const slotAKey = state ? state.slotAKey : null;
+        const pairStates = (state && state.pairStates) ? state.pairStates : {};
+
+        const standingsMap = new Map();
+        if (state && Array.isArray(state.standings)) {
+            state.standings.forEach((s) => standingsMap.set(this.normKey(s.name), s));
+        }
+
+        const count = Math.max(1, group.participants.length);
+        const cx = w * 0.54;
+        const cy = h * 0.5;
+        const orbitRadius = Math.min(w * 0.25, h * 0.30, 162);
+        const portalRadius = Math.max(22, Math.min(w * 0.066, h * 0.078, 39));
+
+        const nodes = group.participants.map((p, i) => {
+            const angle = -Math.PI / 2 + (i * 2 * Math.PI) / count;
+            const nx = cx + orbitRadius * Math.cos(angle);
+            const ny = cy + orbitRadius * Math.sin(angle);
+            const key = this.normKey(p.glyph_name);
+            const sim = this.ringSimMap.get(key);
+            const st = standingsMap.get(key);
+
+            return {
+                name: p.glyph_name,
+                key,
+                x: nx,
+                y: ny,
+                angle,
+                color: sim ? sim.color : this.getGlyphColor(p.hash),
+                sim,
+                rank: st ? st.rank + 1 : i + 1,
+                points: st ? st.points : 0,
+                isActive: activePair.includes(key),
+                isSlotA: slotAKey === key
+            };
+        });
+
+        // Subtle outer clock-track ring
+        const clockTrackRadius = orbitRadius + portalRadius + 13;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(57, 255, 20, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, clockTrackRadius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // Round-robin chords (unplayed, 1 leg played, both legs played)
+        const getPairKey = (a, b) => (a.key < b.key ? `${a.key}||${b.key}` : `${b.key}||${a.key}`);
+
+        ctx.save();
+        for (let i = 0; i < nodes.length; i++) {
+            for (let j = i + 1; j < nodes.length; j++) {
+                const a = nodes[i];
+                const b = nodes[j];
+                const legs = pairStates[getPairKey(a, b)] || 0;
+                const isCurrentPair = a.isActive && b.isActive;
+
+                if (isCurrentPair) continue;
+
+                ctx.beginPath();
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+
+                if (legs >= 2) {
+                    ctx.strokeStyle = 'rgba(255, 212, 59, 0.58)';
+                    ctx.lineWidth = 1.9;
+                } else if (legs === 1) {
+                    ctx.strokeStyle = 'rgba(77, 171, 247, 0.56)';
+                    ctx.lineWidth = 1.7;
+                } else {
+                    ctx.strokeStyle = 'rgba(57, 255, 20, 0.085)';
+                    ctx.lineWidth = 1;
+                }
+                ctx.stroke();
+            }
+        }
+        ctx.restore();
+
+        // Active duel gradient beam
+        const activeNodes = nodes.filter((n) => n.isActive);
+        if (activeNodes.length >= 2) {
+            const [a, b] = activeNodes;
+            ctx.save();
+            const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+            grad.addColorStop(0, a.color);
+            grad.addColorStop(1, b.color);
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = 2.8;
+            ctx.shadowColor = '#39ff14';
+            ctx.shadowBlur = 12;
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Solid UI-green triangle on outside of orbit ring indicating Slot A
+        const slotANode = nodes.find((n) => n.isSlotA);
+        if (slotANode) {
+            const tipR = orbitRadius + portalRadius + 6;
+            const baseR = tipR + 10;
+            const halfSpread = 0.075;
+
+            const tipX = cx + tipR * Math.cos(slotANode.angle);
+            const tipY = cy + tipR * Math.sin(slotANode.angle);
+            const leftX = cx + baseR * Math.cos(slotANode.angle - halfSpread);
+            const leftY = cy + baseR * Math.sin(slotANode.angle - halfSpread);
+            const rightX = cx + baseR * Math.cos(slotANode.angle + halfSpread);
+            const rightY = cy + baseR * Math.sin(slotANode.angle + halfSpread);
+
+            ctx.save();
+            ctx.fillStyle = '#39ff14';
+            ctx.shadowColor = '#39ff14';
+            ctx.shadowBlur = 8;
+            ctx.beginPath();
+            ctx.moveTo(tipX, tipY);
+            ctx.lineTo(leftX, leftY);
+            ctx.lineTo(rightX, rightY);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+        }
+
+        nodes.forEach((node) => {
+            ctx.save();
+
+            ctx.beginPath();
+            ctx.arc(node.x, node.y, portalRadius + 4, 0, Math.PI * 2);
+            ctx.fillStyle = node.isActive ? 'rgba(57, 255, 20, 0.16)' : 'rgba(57, 255, 20, 0.05)';
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.arc(node.x, node.y, portalRadius, 0, Math.PI * 2);
+            ctx.fillStyle = '#070b09';
+            ctx.fill();
+            ctx.save();
+            ctx.clip();
+
+            if (node.sim) {
+                const N = node.sim.size;
+                const innerSpan = portalRadius * 1.72;
+                const cell = innerSpan / N;
+                const startX = node.x - innerSpan / 2;
+                const startY = node.y - innerSpan / 2;
+
+                ctx.fillStyle = node.color;
+                for (let gy = 0; gy < N; gy++) {
+                    for (let gx = 0; gx < N; gx++) {
+                        if (node.sim.grid[gy * N + gx]) {
+                            ctx.fillRect(
+                                startX + gx * cell + 0.4,
+                                startY + gy * cell + 0.4,
+                                Math.max(1.2, cell - 0.8),
+                                Math.max(1.2, cell - 0.8)
+                            );
+                        }
+                    }
+                }
+            }
+            ctx.restore();
+
+            ctx.beginPath();
+            ctx.arc(node.x, node.y, portalRadius, 0, Math.PI * 2);
+            ctx.lineWidth = node.isActive ? 2.4 : 1.3;
+            ctx.strokeStyle = node.isActive ? '#39ff14' : 'rgba(57, 255, 20, 0.32)';
+            ctx.stroke();
+
+            const onLeftSide = Math.cos(node.angle) < -0.15;
+            const calloutAlign = onLeftSide ? 'right' : 'left';
+            const calloutX = onLeftSide
+                ? Math.max(10, node.x - portalRadius - 12)
+                : Math.min(w - 10, node.x + portalRadius + 12);
+            const calloutY = node.y - 6;
+
+            const barX = onLeftSide ? calloutX + 4 : calloutX - 5;
+            ctx.strokeStyle = node.color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(barX, calloutY - 8);
+            ctx.lineTo(barX, calloutY + 14);
+            ctx.stroke();
+
+            ctx.textAlign = calloutAlign;
+            ctx.font = 'bold 10px monospace';
+            ctx.fillStyle = node.isActive ? '#ffffff' : '#39ff14';
+            const shortName = node.name.length > 18 ? node.name.slice(0, 17) + '…' : node.name;
+            ctx.fillText(`#${node.rank} ${shortName}`, calloutX, calloutY);
+
+            const gVal = node.sim ? node.sim.gen : 0;
+            const pVal = node.sim ? node.sim.pop : 0;
+            const mnVal = node.sim ? node.sim.minPop : 0;
+            const mxVal = node.sim ? node.sim.maxPop : 0;
+
+            ctx.font = '9px monospace';
+            ctx.fillStyle = '#9db09d';
+            ctx.fillText(`G:${gVal} P:${pVal} MN:${mnVal} MX:${mxVal}`, calloutX, calloutY + 12);
+
+            ctx.restore();
+        });
+
+        const duelEl = document.getElementById('stage-duel-readout');
+        if (duelEl && state) {
+            duelEl.textContent = state.p1 !== '---'
+                ? `DUEL: ${state.p1} (${state.p1CumScore}) vs ${state.p2} (${state.p2CumScore})`
+                : 'ACTIVE DUEL: STANDBY';
+        }
+    }
+
+    /**
+     * Helper to draw a single match box in a knock-out bracket canvas
+     */
+    drawBracketMatchCard(ctx, opts) {
+        const {
+            x, y, w, h,
+            label,
+            p1Name, p2Name,
+            p1Score, p2Score,
+            p1Color, p2Color,
+            status, // 'pending' | 'active' | 'done'
+            winnerSlot // 0 | 1 | 2
+        } = opts;
+
+        ctx.save();
+
+        // Card background & border
+        ctx.fillStyle = status === 'active'
+            ? 'rgba(57, 255, 20, 0.11)'
+            : status === 'done'
+                ? 'rgba(14, 20, 17, 0.95)'
+                : 'rgba(9, 13, 11, 0.78)';
+        ctx.strokeStyle = status === 'active'
+            ? '#39ff14'
+            : status === 'done'
+                ? 'rgba(57, 255, 20, 0.42)'
+                : 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = status === 'active' ? 2 : 1;
+
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeRect(x, y, w, h);
+
+        // Optional small header label above card
+        if (label) {
+            ctx.font = 'bold 9px monospace';
+            ctx.fillStyle = status === 'active' ? '#39ff14' : '#7b8c7b';
+            ctx.textAlign = 'left';
+            ctx.fillText(label, x + 2, y - 4);
+        }
+
+        const midY = y + h / 2;
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, midY);
+        ctx.lineTo(x + w, midY);
+        ctx.stroke();
+
+        const drawSlot = (slotIdx, name, score, color, topY, slotH) => {
+            const isWinner = (status === 'done' && winnerSlot === slotIdx);
+            const isLoser = (status === 'done' && winnerSlot > 0 && winnerSlot !== slotIdx);
+            const display = name || 'TBD';
+            const isTbd = display === 'TBD';
+
+            if (isWinner) {
+                ctx.fillStyle = 'rgba(57, 255, 20, 0.12)';
+                ctx.fillRect(x + 1, topY + 1, w - 2, slotH - 2);
+            }
+
+            // Color swatch bar on left edge (dimmed when TBD)
+            ctx.fillStyle = isTbd ? 'rgba(255, 255, 255, 0.14)' : (color || '#39ff14');
+            ctx.fillRect(x + 3, topY + 4, 3, slotH - 8);
+
+            // Glyph name
+            ctx.font = isWinner ? 'bold 10px monospace' : '10px monospace';
+            ctx.fillStyle = isTbd ? '#556355' : (isLoser ? '#667566' : (isWinner ? '#39ff14' : '#e8f5e8'));
+            ctx.textAlign = 'left';
+            const maxChars = Math.max(8, Math.floor((w - 44) / 6));
+            const clipped = display.length > maxChars ? display.slice(0, maxChars - 1) + '…' : display;
+            ctx.fillText(clipped, x + 10, topY + slotH * 0.68);
+
+            // Score on right
+            if (status === 'active' || status === 'done') {
+                ctx.textAlign = 'right';
+                ctx.font = 'bold 10px monospace';
+                ctx.fillStyle = isWinner ? '#39ff14' : (status === 'active' ? '#ffffff' : '#9db09d');
+                ctx.fillText(String(score ?? 0), x + w - 6, topY + slotH * 0.68);
+            }
+        };
+
+        drawSlot(1, p1Name, p1Score, p1Color, y, h / 2);
+        drawSlot(2, p2Name, p2Score, p2Color, midY, h / 2);
+
+        ctx.restore();
+    }
+
+    /**
+     * Phase 2 Single-Group Visualizer: 4-Glyph Knock-Out Bracket (2 Semifinals -> 1 Group Redemption Final -> Winner)
+     * Later-stage slots stay TBD until their preceding match finishes.
+     */
+    renderPhase2Bracket() {
+        const ctx = this.stageCtx;
+        const dpr = window.devicePixelRatio || 1;
+        const w = this.stageCanvas.width / dpr;
+        const h = this.stageCanvas.height / dpr;
+
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#030504';
+        ctx.fillRect(0, 0, w, h);
+
+        const group = this.getVisibleGroups()[0];
+        if (!group) return;
+
+        const frame = this.timeline[this.currentStep] || {};
+        const state = frame[group.group_label];
+        const koMatches = (state && state.koMatches) ? state.koMatches : [];
+
+        const colorMap = new Map();
+        (group.participants || []).forEach((p) => {
+            colorMap.set(this.normKey(p.glyph_name), this.getGlyphColor(p.hash));
+        });
+
+        const sf1 = koMatches[0] || {
+            p1: group.participants[0]?.glyph_name || 'TBD',
+            p2: group.participants[3]?.glyph_name || 'TBD',
+            status: 'pending'
+        };
+        const sf2 = koMatches[1] || {
+            p1: group.participants[1]?.glyph_name || 'TBD',
+            p2: group.participants[2]?.glyph_name || 'TBD',
+            status: 'pending'
+        };
+
+        const rawFin = koMatches[2] || { status: 'pending' };
+        const finP1 = (sf1.status === 'done' && sf1.winnerName) ? sf1.winnerName : 'TBD';
+        const finP2 = (sf2.status === 'done' && sf2.winnerName) ? sf2.winnerName : 'TBD';
+
+        const cardW = Math.min(200, Math.max(145, w * 0.30));
+        const cardH = 54;
+        const col1X = Math.max(18, w * 0.06);
+        const col2X = w * 0.43;
+        const col3X = Math.min(w - 150, w * 0.77);
+
+        const sf1Y = h * 0.24 - cardH / 2;
+        const sf2Y = h * 0.74 - cardH / 2;
+        const finY = h * 0.49 - cardH / 2;
+
+        // Draw connector lines SF1 & SF2 -> Final
+        ctx.save();
+        ctx.strokeStyle = 'rgba(57, 255, 20, 0.35)';
+        ctx.lineWidth = 1.6;
+
+        const midJoinX = (col1X + cardW + col2X) / 2;
+        ctx.beginPath();
+        ctx.moveTo(col1X + cardW, sf1Y + cardH / 2);
+        ctx.lineTo(midJoinX, sf1Y + cardH / 2);
+        ctx.lineTo(midJoinX, finY + cardH * 0.25);
+        ctx.lineTo(col2X, finY + cardH * 0.25);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(col1X + cardW, sf2Y + cardH / 2);
+        ctx.lineTo(midJoinX, sf2Y + cardH / 2);
+        ctx.lineTo(midJoinX, finY + cardH * 0.75);
+        ctx.lineTo(col2X, finY + cardH * 0.75);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(col2X + cardW, finY + cardH / 2);
+        ctx.lineTo(col3X, finY + cardH / 2);
+        ctx.stroke();
+        ctx.restore();
+
+        this.drawBracketMatchCard(ctx, {
+            x: col1X, y: sf1Y, w: cardW, h: cardH,
+            label: sf1.designation || 'SEMIFINAL 1',
+            p1Name: sf1.p1, p2Name: sf1.p2,
+            p1Score: sf1.p1Score, p2Score: sf1.p2Score,
+            p1Color: colorMap.get(this.normKey(sf1.p1)),
+            p2Color: colorMap.get(this.normKey(sf1.p2)),
+            status: sf1.status,
+            winnerSlot: sf1.winnerSlot
+        });
+
+        this.drawBracketMatchCard(ctx, {
+            x: col1X, y: sf2Y, w: cardW, h: cardH,
+            label: sf2.designation || 'SEMIFINAL 2',
+            p1Name: sf2.p1, p2Name: sf2.p2,
+            p1Score: sf2.p1Score, p2Score: sf2.p2Score,
+            p1Color: colorMap.get(this.normKey(sf2.p1)),
+            p2Color: colorMap.get(this.normKey(sf2.p2)),
+            status: sf2.status,
+            winnerSlot: sf2.winnerSlot
+        });
+
+        this.drawBracketMatchCard(ctx, {
+            x: col2X, y: finY, w: cardW, h: cardH,
+            label: rawFin.designation || `GROUP ${group.group_label} REDEMPTION FINAL`,
+            p1Name: finP1,
+            p2Name: finP2,
+            p1Score: rawFin.p1Score,
+            p2Score: rawFin.p2Score,
+            p1Color: colorMap.get(this.normKey(finP1)),
+            p2Color: colorMap.get(this.normKey(finP2)),
+            status: rawFin.status || 'pending',
+            winnerSlot: rawFin.winnerSlot || 0
+        });
+
+        // Finale Qualifier Box on Right (only populated once Redemption Final finishes)
+        const qualBoxW = Math.max(125, w - col3X - 18);
+        const qualBoxH = 54;
+        const qualDone = (rawFin.status === 'done' && rawFin.winnerName);
+        const champName = qualDone ? rawFin.winnerName : 'TBD';
+        const champColor = qualDone ? (colorMap.get(this.normKey(champName)) || '#39ff14') : 'rgba(255, 255, 255, 0.14)';
+
+        ctx.save();
+        ctx.fillStyle = qualDone ? 'rgba(57, 255, 20, 0.16)' : 'rgba(9, 13, 11, 0.8)';
+        ctx.strokeStyle = qualDone ? '#39ff14' : 'rgba(255, 255, 255, 0.18)';
+        ctx.lineWidth = qualDone ? 2 : 1;
+        ctx.fillRect(col3X, finY, qualBoxW, qualBoxH);
+        ctx.strokeRect(col3X, finY, qualBoxW, qualBoxH);
+
+        ctx.font = 'bold 9px monospace';
+        ctx.fillStyle = '#39ff14';
+        ctx.textAlign = 'left';
+        ctx.fillText('FINALE QUALIFIER', col3X + 2, finY - 4);
+
+        ctx.fillStyle = champColor;
+        ctx.fillRect(col3X + 4, finY + 8, 4, qualBoxH - 16);
+
+        ctx.font = 'bold 11px monospace';
+        ctx.fillStyle = qualDone ? '#ffffff' : '#556355';
+        ctx.fillText(champName, col3X + 14, finY + 31);
+        ctx.restore();
+
+        const duelEl = document.getElementById('stage-duel-readout');
+        if (duelEl && state) {
+            duelEl.textContent = state.p1 !== '---'
+                ? `DUEL: ${state.p1} (${state.p1CumScore}) vs ${state.p2} (${state.p2CumScore})`
+                : 'ACTIVE DUEL: STANDBY';
+        }
+    }
+
+    /**
+     * Phase 3 Weekly Finale Visualizer:
+     * Symmetric 16-Glyph Knock-Out Binary Tree:
+     * Only Round of 16 is populated initially; QF, SF, Grand Final, and Champion slots
+     * populate progressively as earlier matches complete.
+     */
+    renderPhase3FinaleBracket() {
+        const ctx = this.stageCtx;
+        const dpr = window.devicePixelRatio || 1;
+        const w = this.stageCanvas.width / dpr;
+        const h = this.stageCanvas.height / dpr;
+
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#030504';
+        ctx.fillRect(0, 0, w, h);
+
+        const group = this.getVisibleGroups()[0];
+        if (!group) return;
+
+        const frame = this.timeline[this.currentStep] || {};
+        const state = frame[group.group_label];
+        const koMatches = (state && state.koMatches) ? state.koMatches : [];
+
+        const colorMap = new Map();
+        (group.participants || []).forEach((p) => {
+            colorMap.set(this.normKey(p.glyph_name), this.getGlyphColor(p.hash));
+        });
+
+        const getRawMatch = (idx, fallbackLabel) => {
+            const m = koMatches[idx] || {};
+            return {
+                designation: m.designation || fallbackLabel,
+                p1: m.p1 || 'TBD',
+                p2: m.p2 || 'TBD',
+                p1Score: m.p1Score ?? 0,
+                p2Score: m.p2Score ?? 0,
+                status: m.status || 'pending',
+                winnerSlot: m.winnerSlot || 0,
+                winnerName: m.winnerName || null
+            };
+        };
+
+        const winnerIfDone = (m) => (m.status === 'done' && m.winnerName) ? m.winnerName : 'TBD';
+
+        const pts = group.participants || [];
+        const r16Left = [0, 1, 2, 3].map((i) => ({
+            ...getRawMatch(i, `R16 · L${i + 1}`),
+            p1: koMatches[i]?.p1 || pts[i * 2]?.glyph_name || 'TBD',
+            p2: koMatches[i]?.p2 || pts[i * 2 + 1]?.glyph_name || 'TBD'
+        }));
+
+        const r16Right = [0, 1, 2, 3].map((i) => ({
+            ...getRawMatch(4 + i, `R16 · R${i + 1}`),
+            p1: koMatches[4 + i]?.p1 || pts[8 + i * 2]?.glyph_name || 'TBD',
+            p2: koMatches[4 + i]?.p2 || pts[8 + i * 2 + 1]?.glyph_name || 'TBD'
+        }));
+
+        const qfLeft = [0, 1].map((i) => {
+            const raw = getRawMatch(8 + i, `QF · L${i + 1}`);
+            return {
+                ...raw,
+                p1: winnerIfDone(r16Left[i * 2]),
+                p2: winnerIfDone(r16Left[i * 2 + 1])
+            };
+        });
+
+        const qfRight = [0, 1].map((i) => {
+            const raw = getRawMatch(10 + i, `QF · R${i + 1}`);
+            return {
+                ...raw,
+                p1: winnerIfDone(r16Right[i * 2]),
+                p2: winnerIfDone(r16Right[i * 2 + 1])
+            };
+        });
+
+        const rawSfLeft = getRawMatch(12, 'SEMIFINAL · LEFT');
+        const sfLeft = {
+            ...rawSfLeft,
+            p1: winnerIfDone(qfLeft[0]),
+            p2: winnerIfDone(qfLeft[1])
+        };
+
+        const rawSfRight = getRawMatch(13, 'SEMIFINAL · RIGHT');
+        const sfRight = {
+            ...rawSfRight,
+            p1: winnerIfDone(qfRight[0]),
+            p2: winnerIfDone(qfRight[1])
+        };
+
+        const rawGrandFinal = getRawMatch(14, 'GRAND FINAL');
+        const grandFinal = {
+            ...rawGrandFinal,
+            p1: winnerIfDone(sfLeft),
+            p2: winnerIfDone(sfRight)
+        };
+
+        // Symmetric 7-column layout across canvas width
+        const marginX = 14;
+        const colGap = Math.max(12, w * 0.016);
+        const cardW = Math.max(112, (w - marginX * 2 - colGap * 6) / 7);
+        const cardH = 44;
+
+        const colX = (c) => marginX + c * (cardW + colGap);
+
+        const topPad = 36;
+        const usableH = h - topPad - 24;
+        const r16Centers = [0.125, 0.375, 0.625, 0.875].map((f) => topPad + usableH * f);
+        const qfCenters = [
+            (r16Centers[0] + r16Centers[1]) / 2,
+            (r16Centers[2] + r16Centers[3]) / 2
+        ];
+        const sfCenter = (qfCenters[0] + qfCenters[1]) / 2;
+        const finalCenter = sfCenter;
+
+        // Draw connector lines
+        ctx.save();
+        ctx.strokeStyle = 'rgba(57, 255, 20, 0.30)';
+        ctx.lineWidth = 1.3;
+
+        const connectPairToNext = (cFrom, y1, y2, cTo, yTarget, dir) => {
+            const xStart = dir > 0 ? colX(cFrom) + cardW : colX(cFrom);
+            const xEnd = dir > 0 ? colX(cTo) : colX(cTo) + cardW;
+            const xMid = (xStart + xEnd) / 2;
+
+            ctx.beginPath();
+            ctx.moveTo(xStart, y1);
+            ctx.lineTo(xMid, y1);
+            ctx.lineTo(xMid, y2);
+            ctx.lineTo(xStart, y2);
+            ctx.moveTo(xMid, yTarget);
+            ctx.lineTo(xEnd, yTarget);
+            ctx.stroke();
+        };
+
+        connectPairToNext(0, r16Centers[0], r16Centers[1], 1, qfCenters[0], +1);
+        connectPairToNext(0, r16Centers[2], r16Centers[3], 1, qfCenters[1], +1);
+        connectPairToNext(1, qfCenters[0], qfCenters[1], 2, sfCenter, +1);
+        ctx.beginPath();
+        ctx.moveTo(colX(2) + cardW, sfCenter);
+        ctx.lineTo(colX(3), finalCenter);
+        ctx.stroke();
+
+        connectPairToNext(6, r16Centers[0], r16Centers[1], 5, qfCenters[0], -1);
+        connectPairToNext(6, r16Centers[2], r16Centers[3], 5, qfCenters[1], -1);
+        connectPairToNext(5, qfCenters[0], qfCenters[1], 4, sfCenter, -1);
+        ctx.beginPath();
+        ctx.moveTo(colX(4), sfCenter);
+        ctx.lineTo(colX(3) + cardW, finalCenter);
+        ctx.stroke();
+
+        ctx.restore();
+
+        const renderSlotCard = (cIdx, centerY, mObj) => {
+            this.drawBracketMatchCard(ctx, {
+                x: colX(cIdx),
+                y: centerY - cardH / 2,
+                w: cardW,
+                h: cardH,
+                label: mObj.designation,
+                p1Name: mObj.p1,
+                p2Name: mObj.p2,
+                p1Score: mObj.p1Score,
+                p2Score: mObj.p2Score,
+                p1Color: colorMap.get(this.normKey(mObj.p1)),
+                p2Color: colorMap.get(this.normKey(mObj.p2)),
+                status: mObj.status,
+                winnerSlot: mObj.winnerSlot
+            });
+        };
+
+        r16Left.forEach((m, i) => renderSlotCard(0, r16Centers[i], m));
+        r16Right.forEach((m, i) => renderSlotCard(6, r16Centers[i], m));
+        qfLeft.forEach((m, i) => renderSlotCard(1, qfCenters[i], m));
+        qfRight.forEach((m, i) => renderSlotCard(5, qfCenters[i], m));
+        renderSlotCard(2, sfCenter, sfLeft);
+        renderSlotCard(4, sfCenter, sfRight);
+        renderSlotCard(3, finalCenter, grandFinal);
+
+        // Weekly Champion Banner directly above Grand Final (only populated once Grand Final finishes)
+        const champBoxW = cardW + 18;
+        const champBoxH = 44;
+        const champX = colX(3) - 9;
+        const champY = Math.max(16, finalCenter - cardH / 2 - 78);
+        const champDone = (grandFinal.status === 'done' && grandFinal.winnerName);
+        const champName = champDone ? grandFinal.winnerName : 'TBD';
+        const champColor = colorMap.get(this.normKey(champName)) || '#ffd700';
+
+        ctx.save();
+        ctx.fillStyle = champDone ? 'rgba(255, 215, 0, 0.14)' : 'rgba(9, 13, 11, 0.85)';
+        ctx.strokeStyle = champDone ? '#ffd700' : 'rgba(255, 215, 0, 0.35)';
+        ctx.lineWidth = champDone ? 2 : 1;
+        ctx.fillRect(champX, champY, champBoxW, champBoxH);
+        ctx.strokeRect(champX, champY, champBoxW, champBoxH);
+
+        ctx.font = 'bold 9px monospace';
+        ctx.fillStyle = '#ffd700';
+        ctx.textAlign = 'center';
+        ctx.fillText(`★ SERIES #${this.seriesId} CHAMPION ★`, champX + champBoxW / 2, champY + 14);
+
+        ctx.font = 'bold 11px monospace';
+        ctx.fillStyle = champDone ? '#ffffff' : '#556355';
+        const maxChampChars = Math.max(10, Math.floor((champBoxW - 14) / 6.5));
+        const clippedChamp = champName.length > maxChampChars ? champName.slice(0, maxChampChars - 1) + '…' : champName;
+        ctx.fillText(clippedChamp, champX + champBoxW / 2, champY + 32);
+
+        if (champDone) {
+            ctx.fillStyle = champColor;
+            ctx.fillRect(champX + 2, champY + 2, 3, champBoxH - 4);
+        }
+        ctx.restore();
+
+        const duelEl = document.getElementById('stage-duel-readout');
+        if (duelEl && state) {
+            duelEl.textContent = state.p1 !== '---'
+                ? `${state.designation}: ${state.p1} (${state.p1CumScore}) vs ${state.p2} (${state.p2CumScore})`
+                : 'ACTIVE DUEL: STANDBY';
+        }
+    }
+
+    getSlotY(rankIdx) {
+        let y = rankIdx * 52;
+        if (this.phaseId === 2) {
+            if (rankIdx >= 1) y += 6; // Cut-line between #1 (advances) and #2-#4 (eliminated)
+            return y;
+        }
+        if (rankIdx >= 3) y += 6;
+        if (rankIdx >= 7) y += 6;
+        return y;
+    }
+
+    buildSynchronizedTimeline() {
+        const groupStreams = {};
+        let maxTicks = 0;
+
+        for (const group of this.groupsData) {
+            const gLabel = group.group_label;
+            const stats = new Map();
+
+            group.participants.forEach((p, seedIdx) => {
+                stats.set(this.normKey(p.glyph_name), {
+                    name: p.glyph_name,
+                    mode: p.mode,
+                    seedIdx,
+                    points: 0,
+                    matchWins: 0,
+                    roundWins: 0,
+                    rawScore: 0,
+                    eliminatedAtMatch: null,
+                    prevRank: seedIdx
+                });
+            });
+
+            const rankRoster = () => {
+                const arr = Array.from(stats.values());
+                arr.sort((a, b) => {
+                    if (this.phaseId === 2 || this.phaseId === 3) {
+                        const aSurv = a.eliminatedAtMatch === null ? 1 : 0;
+                        const bSurv = b.eliminatedAtMatch === null ? 1 : 0;
+                        if (bSurv !== aSurv) return bSurv - aSurv;
+                        if (a.eliminatedAtMatch !== null && b.eliminatedAtMatch !== null && b.eliminatedAtMatch !== a.eliminatedAtMatch) {
+                            return b.eliminatedAtMatch - a.eliminatedAtMatch;
+                        }
+                    }
+                    if (b.points !== a.points) return b.points - a.points;
+                    if (b.matchWins !== a.matchWins) return b.matchWins - a.matchWins;
+                    if (b.rawScore !== a.rawScore) return b.rawScore - a.rawScore;
+                    return a.seedIdx - b.seedIdx;
+                });
+                return arr.map((item, idx) => {
+                    const rankDelta = item.prevRank - idx;
+                    item.prevRank = idx;
+                    return {
+                        name: item.name,
+                        rank: idx,
+                        rankDelta,
+                        points: item.points,
+                        matchWins: item.matchWins,
+                        roundWins: item.roundWins,
+                        rawScore: item.rawScore,
+                        eliminated: item.eliminatedAtMatch !== null
+                    };
+                });
+            };
+
+            const pairLegState = new Map();
+            const pairKeyOf = (a, b) => {
+                const ka = this.normKey(a);
+                const kb = this.normKey(b);
+                return ka < kb ? `${ka}||${kb}` : `${kb}||${ka}`;
+            };
+            const serializePairStates = () => {
+                const obj = {};
+                pairLegState.forEach((v, k) => { obj[k] = v; });
+                return obj;
+            };
+
+            const koStates = group.matches.map((m, idx) => ({
+                index: idx,
+                designation: m.designation || `MATCH ${idx + 1}`,
+                p1: m.p1,
+                p2: m.p2,
+                p1Score: 0,
+                p2Score: 0,
+                status: 'pending', // 'pending' | 'active' | 'done'
+                winnerSlot: 0,
+                winnerName: null
+            }));
+
+            const cloneKoStates = () => koStates.map((k) => ({ ...k }));
+
+            const snapshots = [];
+            snapshots.push({
+                matchIndex: 0,
+                totalMatches: group.matches.length,
+                designation: 'INITIAL SEEDING',
+                roundLabel: 'READY',
+                p1: '---',
+                p2: '---',
+                slotAKey: null,
+                p1CumScore: 0,
+                p2CumScore: 0,
+                activePair: [],
+                pairStates: serializePairStates(),
+                koMatches: cloneKoStates(),
+                standings: rankRoster()
+            });
+
+            group.matches.forEach((match, mIdx) => {
+                const rounds = (match.rounds && match.rounds.length > 0)
+                    ? match.rounds
+                    : [{ round: 1, p1_score: 0, p2_score: 0 }];
+
+                let p1MatchPoints = 0;
+                let p2MatchPoints = 0;
+
+                if (koStates[mIdx]) {
+                    koStates[mIdx].p1 = match.p1;
+                    koStates[mIdx].p2 = match.p2;
+                    koStates[mIdx].status = 'active';
+                }
+
+                rounds.forEach((rnd, rIdx) => {
+                    const isLastRound = (rIdx === rounds.length - 1);
+                    const s1 = Number(rnd.p1_score) || 0;
+                    const s2 = Number(rnd.p2_score) || 0;
+
+                    p1MatchPoints += s1;
+                    p2MatchPoints += s2;
+
+                    const g1 = stats.get(this.normKey(match.p1));
+                    const g2 = stats.get(this.normKey(match.p2));
+
+                    if (g1) {
+                        g1.rawScore += s1;
+                        g1.points += s1;
+                    }
+                    if (g2) {
+                        g2.rawScore += s2;
+                        g2.points += s2;
+                    }
+
+                    if (s1 > s2) {
+                        if (g1) g1.roundWins++;
+                    } else if (s2 > s1) {
+                        if (g2) g2.roundWins++;
+                    }
+
+                    const fmtPts = (val) => Number.isInteger(val) ? String(val) : val.toFixed(1);
+
+                    if (koStates[mIdx]) {
+                        koStates[mIdx].p1Score = fmtPts(p1MatchPoints);
+                        koStates[mIdx].p2Score = fmtPts(p2MatchPoints);
+                    }
+
+                    if (isLastRound) {
+                        const p1Wins = (p1MatchPoints > p2MatchPoints) ||
+                            (p1MatchPoints === p2MatchPoints && (g1?.seedIdx ?? 0) <= (g2?.seedIdx ?? 1));
+
+                        if (p1Wins) {
+                            if (g1) g1.matchWins++;
+                            if ((this.phaseId === 2 || this.phaseId === 3) && g2) {
+                                g2.eliminatedAtMatch = mIdx + 1;
+                            }
+                            if (koStates[mIdx]) {
+                                koStates[mIdx].status = 'done';
+                                koStates[mIdx].winnerSlot = 1;
+                                koStates[mIdx].winnerName = match.p1;
+                            }
+                        } else {
+                            if (g2) g2.matchWins++;
+                            if ((this.phaseId === 2 || this.phaseId === 3) && g1) {
+                                g1.eliminatedAtMatch = mIdx + 1;
+                            }
+                            if (koStates[mIdx]) {
+                                koStates[mIdx].status = 'done';
+                                koStates[mIdx].winnerSlot = 2;
+                                koStates[mIdx].winnerName = match.p2;
+                            }
+                        }
+
+                        const pk = pairKeyOf(match.p1, match.p2);
+                        const prevLegs = pairLegState.get(pk) || 0;
+                        pairLegState.set(pk, Math.min(2, prevLegs + 1));
+                    }
+
+                    snapshots.push({
+                        matchIndex: mIdx + 1,
+                        totalMatches: group.matches.length,
+                        designation: match.designation || `MATCH ${mIdx + 1}`,
+                        roundLabel: `RND ${rnd.round}/${rounds.length} (${fmtPts(s1)}:${fmtPts(s2)})`,
+                        p1: match.p1,
+                        p2: match.p2,
+                        slotAKey: this.normKey(match.p1),
+                        p1CumScore: fmtPts(p1MatchPoints),
+                        p2CumScore: fmtPts(p2MatchPoints),
+                        activePair: [this.normKey(match.p1), this.normKey(match.p2)],
+                        pairStates: serializePairStates(),
+                        koMatches: cloneKoStates(),
+                        standings: rankRoster()
+                    });
+                });
+            });
+
+            groupStreams[gLabel] = snapshots;
+            if (snapshots.length > maxTicks) maxTicks = snapshots.length;
+        }
+
+        this.timeline = [];
+        for (let t = 0; t < maxTicks; t++) {
+            const frame = {};
+            for (const gLabel of Object.keys(groupStreams)) {
+                const stream = groupStreams[gLabel];
+                frame[gLabel] = stream[Math.min(t, stream.length - 1)];
+            }
+            this.timeline.push(frame);
+        }
+    }
+
+    renderStep(stepIdx) {
+        if (!this.timeline.length) return;
+        const clamped = Math.max(0, Math.min(stepIdx, this.timeline.length - 1));
+        this.currentStep = clamped;
+        this.sliderEl.value = clamped;
+
+        const frame = this.timeline[clamped];
+
+        if (this.phaseId !== 3) {
+            for (const [gLabel, state] of Object.entries(frame)) {
+                const dom = this.groupDomRefs.get(gLabel);
+                const rowsMap = this.rowElements.get(gLabel);
+                if (!dom || !rowsMap) continue;
+
+                dom.progEl.textContent = `MATCH ${state.matchIndex} / ${state.totalMatches}`;
+                dom.desigEl.textContent = state.designation;
+                dom.rndEl.textContent = state.roundLabel;
+                dom.p1El.textContent = state.p1;
+                dom.p2El.textContent = state.p2;
+                dom.scoreEl.textContent = `${state.p1CumScore} : ${state.p2CumScore}`;
+
+                for (const entry of state.standings) {
+                    const rowEl = rowsMap.get(entry.name);
+                    if (!rowEl) continue;
+
+                    const isInDuel = state.activePair.includes(this.normKey(entry.name));
+                    rowEl.style.transform = `translateY(${this.getSlotY(entry.rank)}px)`;
+
+                    rowEl.className = `glyph-row rank-${entry.rank + 1}` +
+                        (isInDuel ? ' in-duel' : '') +
+                        (entry.eliminated ? ' ko-eliminated' : '') +
+                        (entry.rankDelta > 0 ? ' rank-up' : entry.rankDelta < 0 ? ' rank-down' : '');
+
+                    rowEl.querySelector('.rank-badge').textContent = entry.rank + 1;
+
+                    const arrowEl = rowEl.querySelector('.delta-arrow');
+                    if (entry.rankDelta > 0) {
+                        arrowEl.textContent = '▲';
+                        arrowEl.className = 'delta-arrow delta-up';
+                    } else if (entry.rankDelta < 0) {
+                        arrowEl.textContent = '▼';
+                        arrowEl.className = 'delta-arrow delta-down';
+                    } else {
+                        arrowEl.textContent = '•';
+                        arrowEl.className = 'delta-arrow delta-flat';
+                    }
+
+                    const totalPtsDisplay = Number.isInteger(entry.points) ? entry.points : entry.points.toFixed(1);
+                    rowEl.querySelector('.pts-main').textContent = totalPtsDisplay;
+                    rowEl.querySelector('.pts-sub').textContent = `${entry.matchWins}W·${entry.roundWins}R`;
+                }
+            }
+        }
+
+        if (this.hasCanvasStage()) {
+            this.renderVisualStage();
+        }
+
+        this.updateClockDisplay();
+    }
+
+    updateClockDisplay() {
+        const totalSteps = Math.max(1, this.timeline.length - 1);
+        this.stepReadout.innerHTML = `STEP <strong>${this.currentStep}</strong> / ${totalSteps}`;
+
+        const progress = this.currentStep / totalSteps;
+        const elapsedSec = Math.round(progress * this.targetDurationSec);
+        const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+        this.clockReadout.innerHTML = `<strong>${fmt(elapsedSec)}</strong> / ${fmt(this.targetDurationSec)}`;
+    }
+
+    seek(stepIdx) {
+        this.accumulatorMs = 0;
+        this.renderStep(stepIdx);
+    }
+
+    play() {
+        if (this.isPlaying || this.timeline.length <= 1) return;
+        this.isPlaying = true;
+        this.btnPlay.textContent = 'PAUSE';
+        this.btnPlay.classList.add('active');
+        this.lastFrameTs = performance.now();
+        this.rafId = requestAnimationFrame((ts) => this.tick(ts));
+    }
+
+    pause() {
+        this.isPlaying = false;
+        this.btnPlay.textContent = 'PLAY';
+        this.btnPlay.classList.remove('active');
+        if (this.rafId) {
+            cancelAnimationFrame(this.rafId);
+            this.rafId = null;
+        }
+    }
+
+    tick(timestamp) {
+        if (!this.isPlaying) return;
+
+        const dt = timestamp - this.lastFrameTs;
+        this.lastFrameTs = timestamp;
+        const scaledDt = dt * this.speedMultiplier;
+        this.accumulatorMs += scaledDt;
+
+        if (this.phaseId === 1 && this.viewMode === 'single') {
+            this.ringStepTimerMs += scaledDt;
+            const portalTickMs = 140;
+            if (this.ringStepTimerMs >= portalTickMs) {
+                const ticks = Math.min(4, Math.floor(this.ringStepTimerMs / portalTickMs));
+                this.ringStepTimerMs -= ticks * portalTickMs;
+                this.advanceRingSim(ticks);
+                this.renderRoundRobinRing();
+            }
+        }
+
+        const totalSteps = Math.max(1, this.timeline.length - 1);
+        const stepIntervalMs = (this.targetDurationSec * 1000) / totalSteps;
+
+        while (this.accumulatorMs >= stepIntervalMs && this.currentStep < totalSteps) {
+            this.accumulatorMs -= stepIntervalMs;
+            this.renderStep(this.currentStep + 1);
+        }
+
+        if (this.currentStep >= totalSteps) {
+            this.pause();
+            return;
+        }
+
+        this.rafId = requestAnimationFrame((ts) => this.tick(ts));
+    }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+    const params = new URLSearchParams(window.location.search);
+    const initialSeries = parseInt(params.get('series_id'), 10) || 42;
+    const initialPhase = parseInt(params.get('phaseId') ?? params.get('phase'), 10) || 1;
+    const initialView = params.get('view') === 'single' ? 'single' : 'all';
+    const initialGroup = (params.get('group') || 'A').toUpperCase();
+
+    window.hashwarReplay = new HashwarSeriesReplay();
+    window.hashwarReplay.viewMode = initialView;
+    window.hashwarReplay.selectedGroup = initialGroup;
+    window.hashwarReplay.loadSeries(initialSeries, initialPhase);
+});
+</script>
+
+</body>
+</html>
