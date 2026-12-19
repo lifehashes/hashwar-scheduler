@@ -227,24 +227,27 @@
 
         const dayNames = ['SU', 'MO', 'TU', 'WD', 'TH', 'FR', 'SA'];
         const monthNames = [
-            'January', 'February', 'March', 'April', 
-            'May', 'June', 'July', 'August', 
+            'January', 'February', 'March', 'April',
+            'May', 'June', 'July', 'August',
             'September', 'October', 'November', 'December'
         ];
 
-        async function fetchWeeklyEntries() {
+        async function fetchWeeklyEntries(year = null) {
             try {
-                const res = await fetch('php/api_calendar.php');
+                const url = year ? `php/calendar_new.php?year=${encodeURIComponent(year)}` : 'php/calendar_new.php';
+                const res = await fetch(url);
                 if (res.ok) {
-                    weeklyEntries = await res.json();
+                    const data = await res.json();
+                    weeklyEntries = Array.isArray(data) ? data : [];
                 }
             } catch (err) {
                 console.error('Failed to load database entries:', err);
             }
         }
 
-        function changeYear(delta) {
+        async function changeYear(delta) {
             currentYear += delta;
+            await fetchWeeklyEntries(currentYear);
             renderCalendar(currentYear);
         }
 
@@ -334,7 +337,7 @@
         function renderContinuousWeeks(year) {
             let currentDate = new Date(year, 0, 1);
             const yearEnd = new Date(year, 11, 31);
-            
+
             // Advance to the first Sunday of the year
             while (currentDate.getDay() !== 0 && currentDate <= yearEnd) {
                 currentDate.setDate(currentDate.getDate() + 1);
@@ -358,21 +361,43 @@
                 // Fetch entry from DB matched against week's exact ISO dates
                 const dbEntry = findMatchingEntry(startDateStr, endDateStr);
                 const formattedWeek = String(weekNumber).padStart(2, '0');
-                
-                // Fallback to week number if no database entry exists
-                let labelText = dbEntry ? `${dbEntry.designation} (${dbEntry.weightClass})` : `WK ${formattedWeek}`;
-                let customColor = dbEntry ? dbEntry.color : null;
 
-                // Helper to apply dynamic styles
+                // Fallback to week number if no database entry exists
+                const seriesCode = dbEntry ? (dbEntry.seriesCode ?? dbEntry.designation ?? '') : '';
+                const labelText = dbEntry ? `${seriesCode} (${dbEntry.weightClass})` : `WK ${formattedWeek}`;
+                const customColor = dbEntry ? dbEntry.color : null;
+
+                // Helper to apply dynamic styles and metadata
                 const applySlotStyles = (slotElement) => {
                     slotElement.innerText = labelText;
                     if (dbEntry) {
                         slotElement.classList.add('has-entry');
+                        if (dbEntry.entryKind === 'PLAYOFF') {
+                            slotElement.classList.add('is-playoff');
+                        }
                         // Use DB color if present, or fallback to terminal green for active entries
                         const activeColor = customColor || 'var(--accent-green)';
                         slotElement.style.borderColor = activeColor;
                         slotElement.style.color = activeColor;
                         slotElement.style.boxShadow = `0 0 6px ${activeColor}44`;
+
+                        slotElement.dataset.scheduleId = dbEntry.id;
+                        slotElement.dataset.entryKind = dbEntry.entryKind || 'SERIES';
+                        if (dbEntry.seasonBlock) {
+                            slotElement.dataset.seasonBlock = dbEntry.seasonBlock;
+                        }
+                        if (dbEntry.seriesId) {
+                            slotElement.dataset.seriesId = dbEntry.seriesId;
+                        }
+
+                        const kindTag = dbEntry.entryKind === 'PLAYOFF' ? 'PLAYOFF' : 'SERIES';
+                        const statusTag = dbEntry.seriesStatus ? ` • ${dbEntry.seriesStatus}` : ' • SCHEDULED';
+                        const blockTag = dbEntry.seasonBlock ? ` [${dbEntry.seasonBlock}]` : '';
+                        slotElement.title = `${seriesCode} (${dbEntry.weightClass}) — ${kindTag}${statusTag}${blockTag}`;
+
+                        slotElement.addEventListener('click', () => {
+                            window.location.href = `weekly-overview.php?schedule_id=${encodeURIComponent(dbEntry.id)}`;
+                        });
                     }
                 };
 
@@ -383,7 +408,7 @@
 
                     if (startCell && endCell) {
                         const quarterRow = document.getElementById(`quarter-${startQuarter}`);
-                        
+
                         const qRect = quarterRow.getBoundingClientRect();
                         const sRect = startCell.getBoundingClientRect();
                         const eRect = endCell.getBoundingClientRect();
@@ -395,7 +420,7 @@
                         weekSlot.className = 'week-slot';
                         weekSlot.style.left = `${leftOffset}px`;
                         weekSlot.style.width = `${width}px`;
-                        
+
                         applySlotStyles(weekSlot);
 
                         const targetTrack = document.getElementById(`weeks-row-${startMonth}`);
@@ -404,7 +429,7 @@
 
                         quarterRow.appendChild(weekSlot);
                     }
-                } 
+                }
                 // CASE 2: Crosses Quarter boundary (e.g. March to April)
                 else {
                     // Segment 1 (Ends quarter)
@@ -422,7 +447,7 @@
                         slot1.className = 'week-slot open-right';
                         slot1.style.left = `${sRect.left - tRect.left}px`;
                         slot1.style.width = `${eRect.right - sRect.left}px`;
-                        
+
                         applySlotStyles(slot1);
 
                         month1Track.appendChild(slot1);
@@ -442,7 +467,7 @@
                         slot2.className = 'week-slot open-left';
                         slot2.style.left = `${sRect.left - tRect.left}px`;
                         slot2.style.width = `${eRect.right - sRect.left}px`;
-                        
+
                         applySlotStyles(slot2);
 
                         month2Track.appendChild(slot2);
@@ -456,7 +481,7 @@
 
         // Unified Initialization Flow
         window.addEventListener('DOMContentLoaded', async () => {
-            await fetchWeeklyEntries();
+            await fetchWeeklyEntries(currentYear);
             renderCalendar(currentYear);
         });
 
