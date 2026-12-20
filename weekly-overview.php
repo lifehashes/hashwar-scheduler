@@ -6,39 +6,124 @@
 
     include_once __DIR__ . '/../../priv/db_conf_laniakea.php';
 
-    // 1. Check if series_id was passed via URL parameter
-    if (isset($_GET['series_id']) && is_numeric($_GET['series_id'])) {
-        $series_id = (int)$_GET['series_id'];
-    } else {
-        // 2. Fallback: Automatically query the database for the maximum (latest) series_id
+    // 1. Resolve schedule_id (primary) with legacy series_id fallback
+    $schedule_id = null;
+    $legacy_series_param = null;
+
+    if (isset($_GET['schedule_id']) && ctype_digit((string)$_GET['schedule_id'])) {
+        $schedule_id = (int)$_GET['schedule_id'];
+    } elseif (isset($_GET['series_id']) && ctype_digit((string)$_GET['series_id'])) {
+        $legacy_series_param = (int)$_GET['series_id'];
+    }
+
+    $scheduleMeta = null;
+    try {
+        if ($schedule_id !== null) {
+            $metaStmt = $pdo->prepare("
+                SELECT
+                    hs.id AS schedule_id,
+                    hs.season_year,
+                    hs.entry_kind,
+                    hs.series_code,
+                    hs.season_block,
+                    hs.weight_class,
+                    hs.start_date,
+                    hs.end_date,
+                    hs.glow_color,
+                    s.id AS hshwr_series_id,
+                    s.designation AS series_designation,
+                    s.status AS series_status
+                FROM `hshwr_schedule` hs
+                LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
+                WHERE hs.id = ?
+                LIMIT 1
+            ");
+            $metaStmt->execute([$schedule_id]);
+            $scheduleMeta = $metaStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        } elseif ($legacy_series_param !== null) {
+            $bridgeStmt = $pdo->prepare("
+                SELECT
+                    hs.id AS schedule_id,
+                    hs.season_year,
+                    hs.entry_kind,
+                    hs.series_code,
+                    hs.season_block,
+                    hs.weight_class,
+                    hs.start_date,
+                    hs.end_date,
+                    hs.glow_color,
+                    s.id AS hshwr_series_id,
+                    s.designation AS series_designation,
+                    s.status AS series_status
+                FROM `hshwr_schedule` hs
+                LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
+                WHERE hs.entry_kind = 'SERIES'
+                  AND CAST(hs.series_code AS UNSIGNED) = ?
+                ORDER BY hs.season_year DESC, hs.id DESC
+                LIMIT 1
+            ");
+            $bridgeStmt->execute([$legacy_series_param]);
+            $scheduleMeta = $bridgeStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            if ($scheduleMeta) {
+                $schedule_id = (int)$scheduleMeta['schedule_id'];
+            }
+        } else {
+            $latestSchedStmt = $pdo->query("
+                SELECT
+                    hs.id AS schedule_id,
+                    hs.season_year,
+                    hs.entry_kind,
+                    hs.series_code,
+                    hs.season_block,
+                    hs.weight_class,
+                    hs.start_date,
+                    hs.end_date,
+                    hs.glow_color,
+                    s.id AS hshwr_series_id,
+                    s.designation AS series_designation,
+                    s.status AS series_status
+                FROM `hshwr_schedule` hs
+                LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
+                ORDER BY hs.start_date DESC, hs.id DESC
+                LIMIT 1
+            ");
+            $scheduleMeta = $latestSchedStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            if ($scheduleMeta) {
+                $schedule_id = (int)$scheduleMeta['schedule_id'];
+            }
+        }
+    } catch (PDOException $e) {
+        $scheduleMeta = null;
+    }
+
+    // Bridge key for legacy tournament/participant tables until stage-mapping is complete
+    $series_id = $legacy_series_param;
+    if ($series_id === null && $scheduleMeta && !empty($scheduleMeta['series_code']) && preg_match('/^\d+$/', (string)$scheduleMeta['series_code'])) {
+        $series_id = (int)$scheduleMeta['series_code'];
+    }
+    if ($series_id === null && $schedule_id === null) {
         try {
-            $latestStmt =$pdo->query("SELECT MAX(series_id) AS latest FROM series_participants");
-            $result = $latestStmt->fetch(PDO::FETCH_ASSOC);$series_id = $result['latest'] ? (int)$result['latest'] : null;
-        } catch (PDOException $e) {$series_id = null;
+            $latestStmt = $pdo->query("SELECT MAX(series_id) AS latest FROM series_participants");
+            $result = $latestStmt->fetch(PDO::FETCH_ASSOC);
+            $series_id = !empty($result['latest']) ? (int)$result['latest'] : null;
+        } catch (PDOException $e) {
+            $series_id = null;
         }
     }
 
-    /* Fetch Series Date Range from weekly_entries using designation */
+    // Header label & dates from hshwr_schedule
+    $weekNumberLabel = $scheduleMeta['series_code'] ?? ($series_id ? sprintf('%02d', $series_id) : '-');
     $seriesDates = ['start' => 'dd.mm.yyyy', 'end' => 'dd.mm.yyyy'];
-    if ($series_id) {
-        try {
-            $dateStmt =$pdo->prepare("SELECT start_date, end_date FROM weekly_entries WHERE designation = ?");
-            $dateStmt->execute([(string)$series_id]);
-            $row =$dateStmt->fetch(PDO::FETCH_ASSOC);
-            if ($row) {
-                $seriesDates['start'] = date('d.m.Y', strtotime($row['start_date']));
-                $seriesDates['end']   = date('d.m.Y', strtotime($row['end_date']));
-            }
-        } catch (PDOException $e) {
-            // keep default placeholder
-        }
+    if ($scheduleMeta && !empty($scheduleMeta['start_date']) && !empty($scheduleMeta['end_date'])) {
+        $seriesDates['start'] = date('d.m.Y', strtotime($scheduleMeta['start_date']));
+        $seriesDates['end']   = date('d.m.Y', strtotime($scheduleMeta['end_date']));
     }
 
     /* First Draw (assigning 32 Glyphs to 4 groups) */
     $firstDraw = [];
-    if ($series_id){
+    if ($series_id) {
         try {
-            $query =$pdo->prepare("SELECT 
+            $query = $pdo->prepare("SELECT 
                 sp.glyph_name, 
                 sp.group_label,
                 g.ITERATIONS, 
@@ -51,14 +136,15 @@
             WHERE sp.series_id = ? AND sp.phase_id = '1'
             ORDER BY sp.id;");
             $query->execute([$series_id]);
-            $firstDraw =$query->fetchAll(PDO::FETCH_ASSOC);
-        } catch (PDOException $e) {$firstDraw = [];
+            $firstDraw = $query->fetchAll(PDO::FETCH_ASSOC);
+        } catch (PDOException $e) {
+            $firstDraw = [];
         }
     }
 
     /* Phase 1 (Group Phase) */
     $phase1 = [];
-    if ($series_id){
+    if ($series_id) {
         try {
             $query = $pdo->prepare("SELECT 
                 sp.glyph_name, sp.group_label, sp.MODE, sp.tournament_id,
@@ -73,17 +159,19 @@
             JOIN matches m ON sp.tournament_id = m.tournament_id 
                 AND (sp.glyph_name = m.p1_glyph_name OR sp.glyph_name = m.p2_glyph_name)
             JOIN match_rounds mr ON m.id = mr.match_id
-            WHERE sp.series_id = ? AND sp.phase_id='1'
+            WHERE sp.series_id = ? AND sp.phase_id = '1'
             GROUP BY sp.glyph_name, sp.group_label, sp.MODE, sp.tournament_id
             ORDER BY sp.group_label ASC, total_score DESC;");
             $query->execute([$series_id]);
             $phase1 = $query->fetchAll(PDO::FETCH_ASSOC);
-        } catch (PDOException $e) {$phase1 = [];
+        } catch (PDOException $e) {
+            $phase1 = [];
         }
     }
 
     /* Common data retrieval function for phase 2 and 3 */
-    function getTournamentMatches($pdo,$seriesId, $phaseId) {$sql = "SELECT 
+    function getTournamentMatches($pdo, $seriesId, $phaseId) {
+        $sql = "SELECT 
                     m.tournament_id, 
                     m.id AS match_id,
                     sp.group_label,
@@ -117,7 +205,8 @@
                 ) mr ON m.id = mr.match_id
                 ORDER BY sp.group_label ASC, m.id ASC";
 
-        $query =$pdo->prepare($sql);$query->execute([
+        $query = $pdo->prepare($sql);
+        $query->execute([
             'series_id1' => $seriesId,
             'phase_id1'  => $phaseId,
             'series_id2' => $seriesId,
@@ -131,18 +220,19 @@
 
     /* Phase 2 (Redemption Day) */
     $phase2 = [];
-    if ($series_id){
+    if ($series_id) {
         try {
-            $phase2 = getTournamentMatches($pdo,$series_id, '2');
-        } catch (PDOException $e) {$phase2 = [];
+            $phase2 = getTournamentMatches($pdo, $series_id, '2');
+        } catch (PDOException $e) {
+            $phase2 = [];
         }
     }
 
     /* Final Draw (assigning the 16 contestants randomly to match brackets) */
     $finalDraw = [];
-    if ($series_id){
+    if ($series_id) {
         try {
-            $query =$pdo->prepare("SELECT 
+            $query = $pdo->prepare("SELECT 
                 sp.glyph_name, 
                 g.ITERATIONS, 
                 g.PEAK, 
@@ -154,65 +244,75 @@
             WHERE sp.series_id = ? AND sp.phase_id = '3'
             ORDER BY sp.id;");
             $query->execute([$series_id]);
-            $finalDraw =$query->fetchAll(PDO::FETCH_ASSOC);
-        } catch (PDOException $e) {$finalDraw = [];
+            $finalDraw = $query->fetchAll(PDO::FETCH_ASSOC);
+        } catch (PDOException $e) {
+            $finalDraw = [];
         }
     }
 
     /* Phase 3 (Final Tournament) */
     $phase3 = [];
-    if ($series_id){
+    if ($series_id) {
         try {
-            $phase3 = getTournamentMatches($pdo,$series_id, '3');
-        } catch (PDOException $e) {$phase3 = [];
+            $phase3 = getTournamentMatches($pdo, $series_id, '3');
+        } catch (PDOException $e) {
+            $phase3 = [];
         }
     }
 
     /* Fetch Participation Counts & Medals Tally */
-    $seriesCounts = [];$medals = [];
+    $seriesCounts = [];
+    $medals = [];
 
     try {
         // 1. Participations count
-        $partStmt =$pdo->query("
+        $partStmt = $pdo->query("
             SELECT sp.glyph_name, COUNT(DISTINCT sp.series_id) AS series_count 
             FROM series_participants sp
             WHERE sp.phase_id = '1'
             GROUP BY sp.glyph_name
         ");
-        while ($row = $partStmt->fetch(PDO::FETCH_ASSOC)) {$seriesCounts[strtoupper($row['glyph_name'])] = (int)$row['series_count'];
+        while ($row = $partStmt->fetch(PDO::FETCH_ASSOC)) {
+            $seriesCounts[strtoupper($row['glyph_name'])] = (int)$row['series_count'];
         }
 
-        // 2. Fetch Medals across all completed series
-        $seriesList =$pdo->query("SELECT designation FROM weekly_entries")->fetchAll(PDO::FETCH_COLUMN);
+        // 2. Fetch Medals across scheduled numeric series
+        $seriesList = $pdo->query("
+            SELECT series_code
+            FROM `hshwr_schedule`
+            WHERE entry_kind = 'SERIES' AND series_code REGEXP '^[0-9]+$'
+        ")->fetchAll(PDO::FETCH_COLUMN);
 
-        foreach ($seriesList as$desig) {
-            $finaleStmt =$pdo->prepare("
-                SELECT DISTINCT tournament_id 
-                FROM series_participants 
-                WHERE series_id = :series_desig AND (phase_id = '3' OR LOWER(group_label) = 'f')
-                LIMIT 1
-            ");
-            $finaleStmt->execute([':series_desig' =>$desig]);
-            $tournamentId =$finaleStmt->fetchColumn();
+        $finaleStmt = $pdo->prepare("
+            SELECT DISTINCT tournament_id 
+            FROM series_participants 
+            WHERE series_id = :series_desig AND (phase_id = '3' OR LOWER(group_label) = 'f')
+            LIMIT 1
+        ");
+        $matchesStmt = $pdo->prepare("
+            SELECT m.match_designation, UPPER(m.p1_glyph_name) AS p1, UPPER(m.p2_glyph_name) AS p2,
+                COALESCE(SUM(mr.p1_final_score), 0) AS total_p1, COALESCE(SUM(mr.p2_final_score), 0) AS total_p2
+            FROM matches m
+            LEFT JOIN match_rounds mr ON m.id = mr.match_id
+            WHERE m.tournament_id = :tournament_id
+            GROUP BY m.id, m.match_designation, m.p1_glyph_name, m.p2_glyph_name
+        ");
+
+        foreach ($seriesList as $desig) {
+            $finaleStmt->execute([':series_desig' => (int)$desig]);
+            $tournamentId = $finaleStmt->fetchColumn();
 
             if (!$tournamentId) continue;
 
-            $matchesStmt =$pdo->prepare("
-                SELECT m.match_designation, UPPER(m.p1_glyph_name) AS p1, UPPER(m.p2_glyph_name) AS p2,
-                    COALESCE(SUM(mr.p1_final_score), 0) AS total_p1, COALESCE(SUM(mr.p2_final_score), 0) AS total_p2
-                FROM matches m
-                LEFT JOIN match_rounds mr ON m.id = mr.match_id
-                WHERE m.tournament_id = :tournament_id
-                GROUP BY m.id, m.match_designation, m.p1_glyph_name, m.p2_glyph_name
-            ");
-            $matchesStmt->execute([':tournament_id' =>$tournamentId]);
-            
-            foreach ($matchesStmt->fetchAll(PDO::FETCH_ASSOC) as$match) {
-                $p1 =$match['p1']; $p2 =$match['p2'];
-                if ($match['total_p1'] ==$match['total_p2']) continue;
-                
-                $winner = $match['total_p1'] >$match['total_p2'] ? $p1 :$p2;
-                $loser  = $match['total_p1'] >$match['total_p2'] ? $p2 :$p1;
+            $matchesStmt->execute([':tournament_id' => $tournamentId]);
+
+            foreach ($matchesStmt->fetchAll(PDO::FETCH_ASSOC) as $match) {
+                $p1 = $match['p1'];
+                $p2 = $match['p2'];
+                if ($match['total_p1'] == $match['total_p2']) continue;
+
+                $winner = $match['total_p1'] > $match['total_p2'] ? $p1 : $p2;
+                $loser  = $match['total_p1'] > $match['total_p2'] ? $p2 : $p1;
 
                 if (!isset($medals[$winner])) $medals[$winner] = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
                 if (!isset($medals[$loser]))  $medals[$loser]  = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
@@ -242,11 +342,11 @@
         #gamestatus {
             display: flex;
             justify-content: space-between;
-            align-items: center; /* Keeps things perfectly vertically aligned */
-            width: 100%;         /* Ensures it stretches across the entire header line */
+            align-items: center;
+            width: 100%;
         }
-        a:link, a:visited {	color: var(--accent-green); }
-		a:hover { box-shadow: 0 0 20px var(--accent-green); }
+        a:link, a:visited { color: var(--accent-green); }
+        a:hover { box-shadow: 0 0 20px var(--accent-green); }
 
         /* Medal Badges */
         .glyph-badges { display: inline-flex; align-items: center; gap: 4px; }
@@ -258,15 +358,15 @@
         /* Chevrons */
         .pip-rookie-label { font-size: 0.6rem; font-family: monospace; color: #888; border: 1px dashed #555; padding: 0 3px; border-radius: 2px; }
         .chevrons-wrapper { display: inline-flex; align-items: center; vertical-align: middle; margin-left: 4px; gap: 1px; }
-    
-        /* detailled match and round data for the group phase modal */
+
+        /* Detailed match and round data for the group phase modal */
         .glyph-link {
-        color: #007bff;
-        cursor: pointer;
-        text-decoration: underline;
+            color: #007bff;
+            cursor: pointer;
+            text-decoration: underline;
         }
         .glyph-link:hover {
-        color: #0056b3;
+            color: #0056b3;
         }
 
         /* FORCE DARK CYBER THEME FOR MATCH MODAL */
@@ -353,7 +453,6 @@
         #glyphMatchModal .round-list li {
             margin-bottom: 2px !important;
         }
-
     </style>
 </head>
 <body>
@@ -367,6 +466,11 @@
             <div id="gamestatus">
                 <span class="status-text">
                     Weekly Overview ( <span id="week-start">dd.mm.yyyy</span> - <span id="week-end">dd.mm.yyyy</span> )
+                    <?php if ($scheduleMeta): ?>
+                        <span style="color: #888; font-size: 0.75rem; margin-left: 8px;">
+                            [<?php echo htmlspecialchars((string)$scheduleMeta['weight_class']); ?> // <?php echo htmlspecialchars((string)$scheduleMeta['season_year']); ?><?php if (!empty($scheduleMeta['season_block'])): ?> // <?php echo htmlspecialchars((string)$scheduleMeta['season_block']); ?><?php endif; ?>]
+                        </span>
+                    <?php endif; ?>
                 </span>
                 <span class="back-link">
                     <a href="https://lifehashes.net/hashwar-scheduler/weekly-series.php" target="_parent">[ BACK ]</a>
@@ -425,18 +529,14 @@
                     <span class="tab-card-meta">Friday</span>
                     <div class="tab-card-graphic">
                         <svg width="110" height="95" viewBox="0 0 110 95">
-
                             <text x="100" y="80" font-size="12" fill="#c0c0c0" font-family="monospace" font-weight="bold" text-anchor="end" opacity="0.8">x4</text>
-
                             <path d="M 10 15 L 30 15 L 30 30 L 55 30 M 10 45 L 30 45 L 30 30" stroke="rgba(255,255,255,0.2)" stroke-width="1" fill="none"/>
                             <path d="M 100 15 L 80 15 L 80 30 L 55 30 M 100 45 L 80 45 L 80 30" stroke="rgba(255,255,255,0.2)" stroke-width="1" fill="none"/>
                             <path d="M 55 30 L 55 65" stroke="var(--accent-green)" stroke-width="1.5" fill="none"/>
-                            
                             <circle cx="10" cy="15" r="3.5" fill="#f4d042"/>
                             <circle cx="10" cy="45" r="3.5" fill="#f4d042"/>
                             <circle cx="100" cy="15" r="3.5" fill="#f4d042"/>
                             <circle cx="100" cy="45" r="3.5" fill="#f4d042"/>
-                            
                             <polygon points="55,62 62,75 48,75" fill="#42f485"/>
                             <circle cx="55" cy="82" r="5" fill="#42f485" class="winner-pulse-glow"/>
                         </svg>
@@ -471,30 +571,22 @@
                             <path d="M 5 10 L 16 10 L 16 15 L 30 15 M 5 20 L 16 20 L 16 15" stroke="rgba(255,255,255,0.15)" stroke-width="0.8" fill="none"/>
                             <path d="M 5 30 L 16 30 L 16 35 L 30 35 M 5 40 L 16 40 L 16 35" stroke="rgba(255,255,255,0.15)" stroke-width="0.8" fill="none"/>
                             <path d="M 30 15 L 42 15 L 42 25 L 50 25 M 30 35 L 42 35 L 42 25" stroke="rgba(255,255,255,0.25)" stroke-width="0.9" fill="none"/>
-                            
                             <path d="M 5 55 L 16 55 L 16 60 L 30 60 M 5 65 L 16 65 L 16 60" stroke="rgba(255,255,255,0.15)" stroke-width="0.8" fill="none"/>
                             <path d="M 5 75 L 16 75 L 16 80 L 30 80 M 5 85 L 16 85 L 16 80" stroke="rgba(255,255,255,0.15)" stroke-width="0.8" fill="none"/>
                             <path d="M 30 60 L 42 60 L 42 70 L 50 70 M 30 80 L 42 80 L 42 70" stroke="rgba(255,255,255,0.25)" stroke-width="0.9" fill="none"/>
-
                             <path d="M 50 25 L 53 25 L 53 45 L 55 45 M 50 70 L 53 70 L 53 45" stroke="rgba(255,255,255,0.25)" stroke-width="1.2" fill="none" opacity="0.8"/>
-
                             <path d="M 105 10 L 94 10 L 94 15 L 80 15 M 105 20 L 94 20 L 94 15" stroke="rgba(255,255,255,0.15)" stroke-width="0.8" fill="none"/>
                             <path d="M 105 30 L 94 30 L 94 35 L 80 35 M 105 40 L 94 40 L 94 35" stroke="rgba(255,255,255,0.15)" stroke-width="0.8" fill="none"/>
                             <path d="M 80 15 L 68 15 L 68 25 L 60 25 M 80 35 L 68 35 L 68 25" stroke="rgba(255,255,255,0.25)" stroke-width="0.9" fill="none"/>
-                            
                             <path d="M 105 55 L 94 55 L 94 60 L 80 60 M 105 65 L 94 65 L 94 60" stroke="rgba(255,255,255,0.15)" stroke-width="0.8" fill="none"/>
                             <path d="M 105 75 L 94 75 L 94 80 L 80 80 M 105 85 L 94 85 L 94 80" stroke="rgba(255,255,255,0.15)" stroke-width="0.8" fill="none"/>
                             <path d="M 80 60 L 68 60 L 68 70 L 60 70 M 80 80 L 68 80 L 68 70" stroke="rgba(255,255,255,0.25)" stroke-width="0.9" fill="none"/>
-
                             <path d="M 60 25 L 57 25 L 57 45 L 55 45 M 60 70 L 57 70 L 57 45" stroke="rgba(255,255,255,0.25)" stroke-width="1.2" fill="none" opacity="0.8"/>
-
                             <line x1="55" y1="45" x2="55" y2="92" stroke="var(--accent-green)" stroke-width="1.5"/>
-
                             <?php for($y = 10; $y <= 40; $y+=10): ?><circle cx="5" cy="<?php echo $y; ?>" r="1.5" fill="var(--accent-green)"/><?php endfor; ?>
                             <?php for($y = 55; $y <= 85; $y+=10): ?><circle cx="5" cy="<?php echo $y; ?>" r="1.5" fill="var(--accent-green)"/><?php endfor; ?>
                             <?php for($y = 10; $y <= 40; $y+=10): ?><circle cx="105" cy="<?php echo $y; ?>" r="1.5" fill="var(--accent-green)"/><?php endfor; ?>
                             <?php for($y = 55; $y <= 85; $y+=10): ?><circle cx="105" cy="<?php echo $y; ?>" r="1.5" fill="var(--accent-green)"/><?php endfor; ?>
-
                             <polygon points="55,87 61,97 49,97" fill="#42f485"/>
                             <circle cx="55" cy="102" r="4" fill="#42f485" class="winner-pulse-glow"/>
                         </svg>
@@ -514,21 +606,14 @@
                     </div>
                     <div class="groups-container">
                         <?php foreach (['A', 'B', 'C', 'D'] as $groupLetter): ?>
-                            <div class="group-card" id="group-<?php echo $groupLetter; ?>">
+                            <div class="group-card" id="draw-group-<?php echo $groupLetter; ?>">
                                 <h3 class="group-header">
                                     <span>GROUP <?php echo $groupLetter; ?></span>
                                     <span style="font-size: 0.65rem; color: #888;">#</span>
                                 </h3>
 
                                 <?php foreach ($firstDraw as $glyph): ?>
-                                    <?php 
-                                    // Only render this glyph card if its group matches the current loop iteration
-                                    // Using strtoupper() ensures case insensitivity (e.g., 'a' matches 'A')
-                                    if (strtoupper($glyph['group_label']) !== $groupLetter) {
-                                        continue; 
-                                    }
-                                    ?>
-                                    
+                                    <?php if (strtoupper($glyph['group_label']) !== $groupLetter) continue; ?>
                                     <div class="glyph-matrix-card" 
                                         data-gens="<?php echo $glyph['ITERATIONS']; ?>" 
                                         data-peak="<?php echo $glyph['PEAK']; ?>"
@@ -543,22 +628,12 @@
                                                     $gMedals  = $medals[$glyphKey] ?? ['gold' => 0, 'silver' => 0, 'bronze' => 0];
                                                     $pCount   = $seriesCounts[$glyphKey] ?? 0;
                                                 ?>
-
                                                 <div class="glyph-identity" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                                                     <h3 style="margin: 0; display: inline-block;"><?php echo htmlspecialchars($glyph['glyph_name']); ?></h3>
-
-                                                    <!-- Medals & Participation Chevrons -->
                                                     <div class="glyph-badges" style="display: inline-flex; align-items: center; gap: 4px;">
-                                                        <?php if ($gMedals['gold'] > 0): ?>
-                                                            <span class="medal-badge medal-gold" title="<?php echo $gMedals['gold']; ?> Gold">★ <?php echo $gMedals['gold']; ?></span>
-                                                        <?php endif; ?>
-                                                        <?php if ($gMedals['silver'] > 0): ?>
-                                                            <span class="medal-badge medal-silver" title="<?php echo $gMedals['silver']; ?> Silver">★ <?php echo $gMedals['silver']; ?></span>
-                                                        <?php endif; ?>
-                                                        <?php if ($gMedals['bronze'] > 0): ?>
-                                                            <span class="medal-badge medal-bronze" title="<?php echo $gMedals['bronze']; ?> Bronze">★ <?php echo $gMedals['bronze']; ?></span>
-                                                        <?php endif; ?>
-
+                                                        <?php if ($gMedals['gold'] > 0): ?><span class="medal-badge medal-gold" title="<?php echo $gMedals['gold']; ?> Gold">★ <?php echo $gMedals['gold']; ?></span><?php endif; ?>
+                                                        <?php if ($gMedals['silver'] > 0): ?><span class="medal-badge medal-silver" title="<?php echo $gMedals['silver']; ?> Silver">★ <?php echo $gMedals['silver']; ?></span><?php endif; ?>
+                                                        <?php if ($gMedals['bronze'] > 0): ?><span class="medal-badge medal-bronze" title="<?php echo $gMedals['bronze']; ?> Bronze">★ <?php echo $gMedals['bronze']; ?></span><?php endif; ?>
                                                         <div class="chevrons-wrapper">
                                                             <?php 
                                                             if ($pCount > 0) {
@@ -584,14 +659,10 @@
                                                     </div>
                                                 </div>
                                             </div>
-
-                                            <div class="glyph-preview" data-pattern='<?php echo $glyph['BIN'] ?? '0'; ?>'>
-                                            </div>
+                                            <div class="glyph-preview" data-pattern='<?php echo $glyph['BIN'] ?? '0'; ?>'></div>
                                         </div>
-
                                     </div>
                                 <?php endforeach; ?>
-
                             </div>
                         <?php endforeach; ?>
                     </div>
@@ -620,26 +691,12 @@
                                     </thead>
                                     <tbody>
                                         <?php for ($i = 1; $i <= 3; $i++): ?>
-                                            <tr class="row-advance">
-                                                <td>0<?php echo $i; ?></td>
-                                                <td>[Awaiting Data]</td>
-                                                <td style="text-align: right;" class="stat-val">--</td>
-                                            </tr>
+                                            <tr class="row-advance"><td>0<?php echo $i; ?></td><td>[Awaiting Data]</td><td style="text-align: right;" class="stat-val">--</td></tr>
                                         <?php endfor; ?>
-                                        
                                         <?php for ($i = 4; $i <= 7; $i++): ?>
-                                            <tr class="row-redemption">
-                                                <td>0<?php echo $i; ?></td>
-                                                <td>[Awaiting Data]</td>
-                                                <td style="text-align: right;" class="stat-val">--</td>
-                                            </tr>
+                                            <tr class="row-redemption"><td>0<?php echo $i; ?></td><td>[Awaiting Data]</td><td style="text-align: right;" class="stat-val">--</td></tr>
                                         <?php endfor; ?>
-
-                                        <tr class="row-pruned">
-                                            <td>08</td>
-                                            <td>[Awaiting Data]</td>
-                                            <td style="text-align: right;" class="stat-val">--</td>
-                                        </tr>
+                                        <tr class="row-pruned"><td>08</td><td>[Awaiting Data]</td><td style="text-align: right;" class="stat-val">--</td></tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -655,22 +712,19 @@
                     </div>
                     <div class="groups-container">
                         <?php foreach (['A', 'B', 'C', 'D'] as $groupLetter): ?>
-                            <div class="group-card" style="border-color: rgba(244, 208, 66, 0.2);">
+                            <div class="group-card redemption-card" id="redemption-<?php echo $groupLetter; ?>" style="border-color: rgba(244, 208, 66, 0.2);">
                                 <h3 class="group-header" style="color: #f4d042; border-bottom-color: rgba(244, 208, 66, 0.3);">
                                     <span>REDEMPTION BRACKET <?php echo $groupLetter; ?></span>
                                 </h3>
-                                
                                 <div class="bracket-round-header">Semi-Finals</div>
                                 <div class="matchup-card" style="margin-bottom: 10px;">
                                     <div class="matchup-slot"><span>4th: [Awaiting Data]</span><span class="score">--</span></div>
                                     <div class="matchup-slot"><span>7th: [Awaiting Data]</span><span class="score">--</span></div>
                                 </div>
-
                                 <div class="matchup-card" style="margin-bottom: 15px;">
                                     <div class="matchup-slot"><span>5th: [Awaiting Data]</span><span class="score">--</span></div>
                                     <div class="matchup-slot"><span>6th: [Awaiting Data]</span><span class="score">--</span></div>
                                 </div>
-
                                 <div class="bracket-round-header">Bracket Final (Winner Advances)</div>
                                 <div class="matchup-card">
                                     <div class="matchup-slot"><span>M1 Winner</span><span class="score">--</span></div>
@@ -690,32 +744,22 @@
                     </div>
                     <div class="groups-container bracket-draw-view">
                         <?php foreach (['LEFT', 'RIGHT'] as $groupLetter): ?>
-                            <div class="group-card" id="group-<?php echo $groupLetter; ?>">
+                            <div class="group-card" id="bracket-<?php echo $groupLetter; ?>">
                                 <h3 class="group-header">
                                     <span><?php echo $groupLetter; ?> BRACKET</span>
                                     <span style="font-size: 0.65rem; color: #888;">#</span>
                                 </h3>
-
-                                <!-- 1. Added $index to track the sequential position (0 to 15) -->
                                 <?php foreach ($finalDraw as $index => $glyph): ?>
                                     <?php 
-                                    // 2. Logic to separate the sequential items:
-                                    // Indices 0-7 belong to LEFT, indices 8-15 belong to RIGHT
-                                    if ($groupLetter === 'LEFT' && $index >= 8) {
-                                        continue;
-                                    }
-                                    if ($groupLetter === 'RIGHT' && $index < 8) {
-                                        continue;
-                                    }
+                                    if ($groupLetter === 'LEFT' && $index >= 8) continue;
+                                    if ($groupLetter === 'RIGHT' && $index < 8) continue;
                                     ?>
-                                    
                                     <div class="glyph-matrix-card" 
                                         data-gens="<?php echo $glyph['ITERATIONS']; ?>" 
                                         data-peak="<?php echo $glyph['PEAK']; ?>"
                                         data-originBin="<?php echo $glyph['BIN']; ?>"
                                         data-originHash="<?php echo $glyph['HASH']; ?>" 
                                         data-name="<?php echo htmlspecialchars($glyph['glyph_name']); ?>">
-
                                         <div style="display: flex; gap: 10px;">
                                             <div style="flex: 1;">
                                                 <?php 
@@ -723,22 +767,12 @@
                                                     $gMedals  = $medals[$glyphKey] ?? ['gold' => 0, 'silver' => 0, 'bronze' => 0];
                                                     $pCount   = $seriesCounts[$glyphKey] ?? 0;
                                                 ?>
-
                                                 <div class="glyph-identity" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                                                     <h3 style="margin: 0; display: inline-block;"><?php echo htmlspecialchars($glyph['glyph_name']); ?></h3>
-
-                                                    <!-- Medals & Participation Chevrons -->
                                                     <div class="glyph-badges" style="display: inline-flex; align-items: center; gap: 4px;">
-                                                        <?php if ($gMedals['gold'] > 0): ?>
-                                                            <span class="medal-badge medal-gold" title="<?php echo $gMedals['gold']; ?> Gold">★ <?php echo $gMedals['gold']; ?></span>
-                                                        <?php endif; ?>
-                                                        <?php if ($gMedals['silver'] > 0): ?>
-                                                            <span class="medal-badge medal-silver" title="<?php echo $gMedals['silver']; ?> Silver">★ <?php echo $gMedals['silver']; ?></span>
-                                                        <?php endif; ?>
-                                                        <?php if ($gMedals['bronze'] > 0): ?>
-                                                            <span class="medal-badge medal-bronze" title="<?php echo $gMedals['bronze']; ?> Bronze">★ <?php echo $gMedals['bronze']; ?></span>
-                                                        <?php endif; ?>
-
+                                                        <?php if ($gMedals['gold'] > 0): ?><span class="medal-badge medal-gold" title="<?php echo $gMedals['gold']; ?> Gold">★ <?php echo $gMedals['gold']; ?></span><?php endif; ?>
+                                                        <?php if ($gMedals['silver'] > 0): ?><span class="medal-badge medal-silver" title="<?php echo $gMedals['silver']; ?> Silver">★ <?php echo $gMedals['silver']; ?></span><?php endif; ?>
+                                                        <?php if ($gMedals['bronze'] > 0): ?><span class="medal-badge medal-bronze" title="<?php echo $gMedals['bronze']; ?> Bronze">★ <?php echo $gMedals['bronze']; ?></span><?php endif; ?>
                                                         <div class="chevrons-wrapper">
                                                             <?php 
                                                             if ($pCount > 0) {
@@ -764,14 +798,10 @@
                                                     </div>
                                                 </div>
                                             </div>
-
-                                            <div class="glyph-preview" data-pattern='<?php echo $glyph['BIN'] ?? '0'; ?>'>
-                                            </div>
+                                            <div class="glyph-preview" data-pattern='<?php echo $glyph['BIN'] ?? '0'; ?>'></div>
                                         </div>
-
                                     </div>
                                 <?php endforeach; ?>
-
                             </div>
                         <?php endforeach; ?>
                     </div>
@@ -784,7 +814,6 @@
                         [BRACKET ARRAY READY]: The final weekly Knock-Out tournament where the 16 qualifying Glyphs compete
                     </div>
                     <div class="brackets-wrapper" style="display: grid; grid-template-columns: repeat(3, minmax(140px, 190px)) 1fr repeat(3, minmax(140px, 190px)); gap: 10px; align-items: center; width: 100%;">
-                
                         <div class="bracket-column">
                             <div class="bracket-round-header">Round of 16 (Left)</div>
                             <?php for ($m = 1; $m <= 4; $m++): ?>
@@ -795,7 +824,6 @@
                                 </div>
                             <?php endfor; ?>
                         </div>
-
                         <div class="bracket-column" style="display: flex; flex-direction: column; justify-content: space-around; height: 100%; min-height: 440px;">
                             <div class="bracket-round-header">Quarter-Finals</div>
                             <?php for ($m = 1; $m <= 2; $m++): ?>
@@ -806,37 +834,31 @@
                                 </div>
                             <?php endfor; ?>
                         </div>
-
                         <div class="bracket-column" style="display: flex; flex-direction: column; justify-content: center; height: 100%; min-height: 440px;">
                             <div class="bracket-round-header">Semi-Final 1</div>
-                            <div class="matchup-card" data-index="<?php echo 12; ?>">
+                            <div class="matchup-card" data-index="12">
                                 <div class="matchup-slot"><span>M09 Winner</span><span class="score">--</span></div>
                                 <div class="matchup-slot"><span>M10 Winner</span><span class="score">--</span></div>
                                 <div class="match-meta">SEMI 1 // MATCH 13</div>
                             </div>
                         </div>
-
-
                         <div class="bracket-column" style="display: flex; flex-direction: column; justify-content: center; gap: 20px; align-items: center; border-left: 1px dashed rgba(255,255,255,0.08); border-right: 1px dashed rgba(255,255,255,0.08); padding: 0 10px; height: 100%; min-height: 460px;">
-                            
                             <div style="width: 100%; text-align: center;">
                                 <div class="bracket-round-header" style="text-align: center; color: var(--accent-green); letter-spacing: 2px;">Grand Championship</div>
-                                <div class="matchup-card" style="border: 1px solid var(--accent-green); box-shadow: 0 0 15px rgba(66, 244, 133, 0.15);" data-index="<?php echo 14; ?>">
+                                <div class="matchup-card" style="border: 1px solid var(--accent-green); box-shadow: 0 0 15px rgba(66, 244, 133, 0.15);" data-index="14">
                                     <div class="matchup-slot"><span>M13 Champion</span><span class="score">--</span></div>
                                     <div class="matchup-slot"><span>M14 Champion</span><span class="score">--</span></div>
                                     <div class="match-meta" style="color: var(--accent-green);">FINALS // MATCH 15</div>
                                 </div>
                             </div>
-
                             <div style="width: 100%; text-align: center; opacity: 0.85;">
                                 <div class="bracket-round-header" style="text-align: center; color: #f4d042; letter-spacing: 1px;">3rd Place Playoff</div>
-                                <div class="matchup-card" style="border: 1px solid rgba(244, 208, 66, 0.4);" data-index="<?php echo 15; ?>">
+                                <div class="matchup-card" style="border: 1px solid rgba(244, 208, 66, 0.4);" data-index="15">
                                     <div class="matchup-slot"><span>M13 Loser</span><span class="score">--</span></div>
                                     <div class="matchup-slot"><span>M14 Loser</span><span class="score">--</span></div>
                                     <div class="match-meta" style="color: #f4d042;">BRONZE // MATCH 16</div>
                                 </div>
                             </div>
-                            
                             <div style="text-align: center; width: 100%;">
                                 <span class="profile-label" style="font-size: 0.65rem; letter-spacing: 2px;">PROCLAIMED WEEKLY CHAMPION</span>
                                 <div class="seed-display-box winner-pulse-glow" id="weekly-champion-podium" style="color: var(--accent-green); font-size: 1rem; border-color: var(--accent-green); text-transform: uppercase; font-weight: bold; padding: 12px; margin: 5px 0 0 0;">
@@ -844,17 +866,14 @@
                                 </div>
                             </div>
                         </div>
-
-
                         <div class="bracket-column" style="display: flex; flex-direction: column; justify-content: center; height: 100%; min-height: 440px;">
                             <div class="bracket-round-header" style="text-align: right;">Semi-Final 2</div>
-                            <div class="matchup-card" data-index="<?php echo 13; ?>">
+                            <div class="matchup-card" data-index="13">
                                 <div class="matchup-slot"><span>M11 Winner</span><span class="score">--</span></div>
                                 <div class="matchup-slot"><span>M12 Winner</span><span class="score">--</span></div>
                                 <div class="match-meta">SEMI 2 // MATCH 14</div>
                             </div>
                         </div>
-
                         <div class="bracket-column" style="display: flex; flex-direction: column; justify-content: space-around; height: 100%; min-height: 440px;">
                             <div class="bracket-round-header" style="text-align: right;">Quarter-Finals</div>
                             <?php for ($m = 3; $m <= 4; $m++): ?>
@@ -865,7 +884,6 @@
                                 </div>
                             <?php endfor; ?>
                         </div>
-
                         <div class="bracket-column">
                             <div class="bracket-round-header" style="text-align: right;">Round of 16 (Right)</div>
                             <?php for ($m = 5; $m <= 8; $m++): ?>
@@ -876,7 +894,6 @@
                                 </div>
                             <?php endfor; ?>
                         </div>
-
                     </div>
                 </div>
 
@@ -894,17 +911,14 @@
 
     <!-- Match Details Modal -->
     <div id="glyphMatchModal" class="modal-overlay" style="display: none;">
-    <div class="modal-content">
-        <span class="close-modal" onclick="closeGlyphModal()">&times;</span>
-        <h3 id="modalTitle">Match History</h3>
-        <div id="modalBody">
-        <!-- Match details dynamically inserted here -->
+        <div class="modal-content">
+            <span class="close-modal" onclick="closeGlyphModal()">&times;</span>
+            <h3 id="modalTitle">Match History</h3>
+            <div id="modalBody"></div>
         </div>
-    </div>
     </div>
 
     <script>
-
         let firstDraw = null;
         let phase1 = null;
         let phase2 = null;
@@ -912,65 +926,46 @@
         let phase3 = null;
 
         document.addEventListener('DOMContentLoaded', () => {
+            const scheduleId = getURLParameter('schedule_id') || <?php echo json_encode($schedule_id); ?>;
+            const legacySeriesId = getURLParameter('series_id') || <?php echo json_encode($series_id); ?>;
+            const weekLabel = <?php echo json_encode($weekNumberLabel); ?>;
 
-            let s = getURLParameter('series_id') || <?php echo json_encode($series_id); ?>;
-            if (s){
+            firstDraw = <?php echo json_encode($firstDraw); ?>;
+            phase1 = <?php echo json_encode($phase1); ?>;
+            phase2 = <?php echo json_encode($phase2); ?>;
+            finalDraw = <?php echo json_encode($finalDraw); ?>;
+            phase3 = <?php echo json_encode($phase3); ?>;
 
-                firstDraw = <?php echo json_encode($firstDraw); ?>;
-                phase1 = <?php echo json_encode($phase1); ?>;
-                phase2 = <?php echo json_encode($phase2); ?>;
-                finalDraw = <?php echo json_encode($finalDraw); ?>;
-                phase3 = <?php echo json_encode($phase3); ?>;
+            document.getElementById("weekNumber").innerText = weekLabel || scheduleId || legacySeriesId || '-';
 
-                // indicate weekly series id in the page title
-                document.getElementById("weekNumber").innerText = s;
+            if (firstDraw.length > 0) { renderGlyphPreviews(); }
+            if (phase1.length > 0) { populatePhase(1); }
+            if (phase2.length > 0) { populatePhase(2); }
+            if (phase3.length > 0) { populatePhase(3); }
 
-                if (firstDraw.length > 0){ renderGlyphPreviews(); }
-                if (phase1.length > 0){ populatePhase(1); console.log(`Phase1 data found: ${phase1}`); }
-                if (phase2.length > 0){ populatePhase(2); console.log(`Phase2 data found: ${phase2}`); }
-                if (phase3.length > 0){ populatePhase(3); console.log(`Phase3 data found: ${phase3}`); }
-
-                // Retrieve dates directly from PHP database query
-                let seriesDates = <?php echo json_encode($seriesDates); ?>;
-                document.getElementById("week-start").innerText = seriesDates.start;
-                document.getElementById("week-end").innerText = seriesDates.end;
-
-            }
-
+            const seriesDates = <?php echo json_encode($seriesDates); ?>;
+            document.getElementById("week-start").innerText = seriesDates.start;
+            document.getElementById("week-end").innerText = seriesDates.end;
         });
 
-        function getURLParameter(myParameter){
-
+        function getURLParameter(myParameter) {
             const urlParams = new URLSearchParams(window.location.search);
-            const paramValue = urlParams.get(myParameter);
-
-            let output = `${myParameter}=${paramValue}`;
-            if (paramValue == null){ output = `Parameter ${myParameter} not set.` }
-            console.log("[weekly-summary.php] getURLParameter(): " + output);
-
-            return paramValue;
-
+            return urlParams.get(myParameter);
         }
 
         function renderGlyphPreviews() {
             document.querySelectorAll('.glyph-preview').forEach(container => {
-                // Find the parent card to get the hash
                 const card = container.closest('.glyph-matrix-card');
-                const hash = card.getAttribute('data-originHash');
-                
-                // Extract hex color (chars 4-9 are indices 3-8 in 0-based indexing)
-                // If the hash is not long enough, fallback to green
+                const hash = card ? card.getAttribute('data-originHash') : null;
                 const hexColor = (hash && hash.length >= 9) ? '#' + hash.substring(3, 9) : 'var(--accent-green)';
-                
-                const pattern = container.getAttribute('data-pattern');
+                const pattern = container.getAttribute('data-pattern') || '';
                 const size = 16;
                 let svg = `<svg width="40" height="40" viewBox="0 0 ${size} ${size}">`;
-                
+
                 for (let i = 0; i < pattern.length; i++) {
                     if (pattern[i] === '1') {
                         const x = i % size;
                         const y = Math.floor(i / size);
-                        // Apply the extracted hex color here
                         svg += `<rect x="${x}" y="${y}" width="0.8" height="0.8" fill="${hexColor}" />`;
                     }
                 }
@@ -979,37 +974,29 @@
             });
         }
 
-        function populatePhase(myPhase){
-
-            if (myPhase == '1'){
-
-                // 1. Clear previous data in tables and reset slot text
+        function populatePhase(myPhase) {
+            if (myPhase == '1') {
                 document.querySelectorAll('.group-table tbody').forEach(el => el.innerHTML = '');
-                
-                // Clear only the content inside .matchup-slot, keeping the spans
                 document.querySelectorAll('.matchup-card .matchup-slot').forEach(el => {
                     if (!el.parentElement.querySelector('.match-meta')) {
                         el.innerHTML = '<span>--</span><span class="score">--</span>';
                     }
                 });
 
-                // 2. Process data by group
                 const groups = { 'A': [], 'B': [], 'C': [], 'D': [] };
                 phase1.forEach(p => groups[p.group_label]?.push(p));
 
                 Object.keys(groups).forEach(groupLetter => {
                     const contestants = groups[groupLetter];
                     const tbody = document.querySelector(`#group-${groupLetter} .group-table tbody`);
+                    const redemptionCard = document.getElementById(`redemption-${groupLetter}`);
 
                     contestants.forEach((p, idx) => {
                         const rank = idx + 1;
-                        
-                        // Populate Group Table
+
                         if (tbody) {
                             const rowClass = rank <= 3 ? 'row-advance' : (rank <= 7 ? 'row-redemption' : 'row-pruned');
-                            const modeSuffix = getModeBadge(p.MODE); // Extract mode badge
-
-                            // Wrap the glyph name inside <span class="glyph-link" ...>
+                            const modeSuffix = getModeBadge(p.MODE);
                             const glyphClickable = `<span class="glyph-link" data-glyph="${p.glyph_name}" data-tournament-id="${p.tournament_id}">${p.glyph_name}</span>`;
 
                             tbody.insertAdjacentHTML('beforeend', `
@@ -1021,72 +1008,53 @@
                             `);
                         }
 
-                        // Populate Redemption Brackets (Ranks 4-7)
-                        if (rank >= 4 && rank <= 7) {
-                            // Find all slots in the specific group's redemption bracket
-                            // Rank 4 is index 0, 7 is index 1, 5 is index 2, 6 is index 3
+                        if (rank >= 4 && rank <= 7 && redemptionCard) {
                             const slotMap = { 4: 0, 7: 1, 5: 2, 6: 3 };
-                            const slots = document.querySelectorAll(`div[id="group-${groupLetter}"] ~ div .matchup-slot`);
-                            
-                            // We target the redemption bracket by searching for the group container 
-                            // in the second section (Phase II)
-                            const targetSlot = document.querySelectorAll(`div[style*="border-color: rgba(244, 208, 66, 0.2)"]`)[
-                                groupLetter.charCodeAt(0) - 65
-                            ]?.querySelectorAll('.matchup-slot')[slotMap[rank]];
-
+                            const targetSlot = redemptionCard.querySelectorAll('.matchup-slot')[slotMap[rank]];
                             if (targetSlot) {
-                                targetSlot.innerHTML = `<span>${rank}${rank === 4 ? 'th' : rank === 5 ? 'th' : rank === 6 ? 'th' : 'th'}: ${p.glyph_name}</span><span class="score"></span>`;
+                                targetSlot.innerHTML = `<span>${rank}th: ${p.glyph_name}</span><span class="score"></span>`;
                             }
                         }
                     });
                 });
-
             }
 
-            if (myPhase == '2'){
-
+            if (myPhase == '2') {
                 const groups = { 'A': [], 'B': [], 'C': [], 'D': [] };
                 phase2.forEach(p => groups[p.group_label]?.push(p));
 
                 Object.keys(groups).forEach(groupLetter => {
-
-                    let c = groupLetter.charCodeAt(0) - 65; // maps A-D to 0-3
+                    const c = groupLetter.charCodeAt(0) - 65;
                     for (let i = 0; i < 3; i++) {
                         const match = groups[groupLetter] ? groups[groupLetter][i] : null;
                         if (!match) continue;
 
-                        let g1 = match.p1_glyph_name + getModeBadge(match.p1_mode);
-                        let g2 = match.p2_glyph_name + getModeBadge(match.p2_mode);
-                        let p1 = match.total_p1;
-                        let p2 = match.total_p2;
+                        const g1 = match.p1_glyph_name + getModeBadge(match.p1_mode);
+                        const g2 = match.p2_glyph_name + getModeBadge(match.p2_mode);
+                        const p1 = match.total_p1;
+                        const p2 = match.total_p2;
 
-                        const targetSlot1 = document.querySelectorAll('.matchup-slot')[2*i + c*6];
-                        const targetSlot2 = document.querySelectorAll('.matchup-slot')[2*i + 1 + c*6];
+                        const targetSlot1 = document.querySelectorAll('#content-3 .matchup-slot')[2 * i + c * 6];
+                        const targetSlot2 = document.querySelectorAll('#content-3 .matchup-slot')[2 * i + 1 + c * 6];
 
                         if (targetSlot1 && targetSlot2) {
                             targetSlot1.innerHTML = `<span>${g1}</span><span class="score">${p1 ?? '--'}</span>`;
                             targetSlot2.innerHTML = `<span>${g2}</span><span class="score">${p2 ?? '--'}</span>`;
-                            if (p1 > p2) { 
-                                targetSlot1.style.borderLeft = "2px solid var(--accent-green)"; 
+                            if (p1 > p2) {
+                                targetSlot1.style.borderLeft = "2px solid var(--accent-green)";
                                 targetSlot2.style.borderLeft = "2px solid #f44242";
-                            } else { 
+                            } else {
                                 targetSlot1.style.borderLeft = "2px solid #f44242";
-                                targetSlot2.style.borderLeft = "2px solid var(--accent-green)"; 
+                                targetSlot2.style.borderLeft = "2px solid var(--accent-green)";
                             }
                         }
                     }
-
-                });                
-
+                });
             }
 
-            if (myPhase == '3'){
-
-                // .forEach passes the item and its exact array index (0, 1, 2...)
+            if (myPhase == '3') {
                 phase3.forEach((match, index) => {
-                    
-                    // 1. Find the card matching this array index
-                    const matchCard = document.querySelector(`.matchup-card[data-index="${index}"]`);
+                    const matchCard = document.querySelector(`#content-5 .matchup-card[data-index="${index}"]`);
                     if (!matchCard) return;
 
                     const slots = matchCard.querySelectorAll('.matchup-slot');
@@ -1095,131 +1063,38 @@
                     const p1Name = match.p1_glyph_name + getModeBadge(match.p1_mode);
                     const p2Name = match.p2_glyph_name + getModeBadge(match.p2_mode);
 
-                    // 2. Populate Player 1
                     slots[0].innerHTML = `<span>${p1Name}</span><span class="score">${match.total_p1}</span>`;
                     if (parseInt(match.p1_win) === 1) {
                         slots[0].classList.add('winner-highlight');
                     } else {
-                        slots[0].classList.remove('winner-highlight'); // Reset if re-rendering
+                        slots[0].classList.remove('winner-highlight');
                     }
 
-                    // 3. Populate Player 2
                     slots[1].innerHTML = `<span>${p2Name}</span><span class="score">${match.total_p2}</span>`;
                     if (parseInt(match.p2_win) === 1) {
-                        slots[1].style.borderLeft = "2px solid var(--accent-green)"; 
+                        slots[1].style.borderLeft = "2px solid var(--accent-green)";
                         slots[0].style.borderLeft = "2px solid #f44242";
                     } else {
-                        slots[0].style.borderLeft = "2px solid var(--accent-green)"; 
+                        slots[0].style.borderLeft = "2px solid var(--accent-green)";
                         slots[1].style.borderLeft = "2px solid #f44242";
                     }
                 });
 
-                // 4. Update the Grand Champion podium directly using Index 14 (Match 15)
                 const grandFinal = phase3[14];
                 if (grandFinal) {
                     const podium = document.getElementById('weekly-champion-podium');
                     if (podium) {
-                        const winnerName = parseInt(grandFinal.p1_win) === 1 
-                            ? grandFinal.p1_glyph_name 
+                        const winnerName = parseInt(grandFinal.p1_win) === 1
+                            ? grandFinal.p1_glyph_name
                             : grandFinal.p2_glyph_name;
-                        const winnerMode = parseInt(grandFinal.p1_win) === 1 
-                            ? grandFinal.p1_mode 
+                        const winnerMode = parseInt(grandFinal.p1_win) === 1
+                            ? grandFinal.p1_mode
                             : grandFinal.p2_mode;
 
                         podium.textContent = winnerName + getModeBadge(winnerMode);
                     }
                 }
             }
-
-        }
-
-        function commitToPhase2(){
-            
-            saveToPhase2(phase1);
-
-        }
-
-        async function saveToPhase2(data){       
-
-            let truncData = [];
-
-            for (let j = 0; j < 4; j++){
-
-                // 'special' mapping for input to the KO tourney... duh
-                truncData.push(data[3 + j*8]);
-                truncData.push(data[6 + j*8]);
-                truncData.push(data[4 + j*8]);
-                truncData.push(data[5 + j*8]);
-
-            }
-
-            //console.log("[weekly-summary.php] saveNextStage(): truncData = ");
-            //console.table(truncData);
-
-            let myPayload = [];
-
-            truncData.forEach((row) => {
-                myPayload.push({
-                    name: row.glyph_name,
-                    group: row.group_label,
-                    phase: 2
-                });
-            });
-
-            //console.log("[weekly-summary.php] saveNextStage(): myPayload = ");
-            //console.table(myPayload);
-            
-            const queryParameter = window.location.search;
-            const urlParameters = new URLSearchParams(queryParameter);
-            const seriesId = urlParameters.get('series_id');
-            console.log("[weekly-summary.php] saveNextStage(): seriesId = " + seriesId);
-
-            const response = await fetch('php/save-next-stage.php', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ participants: myPayload, series: seriesId })
-            });
-
-            console.log("[weekly-summary.php] saveNextStage(): Saving to database... Done.");
-
-        }
-
-        function getWeekRange(weekNumber) {
-            // note that the week range starts Sunday and ends Saturday
-            const currentYear = 2026; 
-            
-            // 1. Start with January 1st of the target year
-            const janFirst = new Date(currentYear, 0, 1);
-            
-            // 2. Find the first standard ISO Monday of the year
-            const janFirstDayOfWeek = janFirst.getDay(); 
-            const daysToFirstMonday = (janFirstDayOfWeek <= 1 ? 1 : 8) - janFirstDayOfWeek;
-            const firstMonday = new Date(currentYear, 0, 1 + daysToFirstMonday);
-            
-            // 3. Jump ahead to the target week's Monday
-            const targetMonday = new Date(firstMonday.getTime());
-            targetMonday.setDate(firstMonday.getDate() + (weekNumber - 1) * 7);
-            
-            // 4. SHIFT: Subtract 1 day from Monday to get the preceding Sunday
-            const startOfWeek = new Date(targetMonday.getTime());
-            startOfWeek.setDate(targetMonday.getDate() - 1);
-            
-            // 5. Calculate Saturday by adding 6 days to Sunday
-            const endOfWeek = new Date(startOfWeek.getTime());
-            endOfWeek.setDate(startOfWeek.getDate() + 6);
-            
-            // Helper function to format date as DD.MM.YYYY
-            const formatDate = (date) => {
-                const day = String(date.getDate()).padStart(2, '0');
-                const month = String(date.getMonth() + 1).padStart(2, '0');
-                const year = date.getFullYear();
-                return `${day}.${month}.${year}`;
-            };
-            
-            return {
-                start: formatDate(startOfWeek),
-                end: formatDate(endOfWeek)
-            };
         }
 
         function getModeBadge(mode) {
@@ -1240,79 +1115,69 @@
             }
         });
 
-    function openGlyphModal(glyph, tournamentId) {
-        const modal = document.getElementById('glyphMatchModal');
-        const modalTitle = document.getElementById('modalTitle');
-        const modalBody = document.getElementById('modalBody');
+        function openGlyphModal(glyph, tournamentId) {
+            const modal = document.getElementById('glyphMatchModal');
+            const modalTitle = document.getElementById('modalTitle');
+            const modalBody = document.getElementById('modalBody');
 
-        const seriesId = getURLParameter('series_id') || <?php echo json_encode($series_id); ?>;
+            modalTitle.innerText = `Matches for ${glyph} (Tournament #${tournamentId})`;
+            modalBody.innerHTML = '<p>Loading match data...</p>';
+            modal.style.display = 'flex';
 
-        modalTitle.innerText = `Matches for ${glyph} (Tournament #${tournamentId})`;
-        modalBody.innerHTML = '<p>Loading match data...</p>';
-        modal.style.display = 'flex';
-
-        // Preferred JS approach
-        const params = new URLSearchParams({
-            tournament_id: tournamentId,
-            glyph: glyph // e.g. "STOCHASTIC JELLYFISH"
-        });
-
-        fetch(`php/get_glyph_matches.php?${params.toString()}`)
-            .then(async response => {
-                const text = await response.text();
-                console.log('HTTP Status:', response.status);
-                console.log('Raw Server Response:', text);
-
-                try {
-                    return JSON.parse(text);
-                } catch (e) {
-                    throw new Error(`Invalid JSON response: ${text}`);
-                }
-            })
-            .then(data => {
-                console.log('Parsed JSON Data:', data);
-
-                if (!data.success || !data.matches || data.matches.length === 0) {
-                    modalBody.innerHTML = '<p>No matches found for this Glyph in this tournament.</p>';
-                    return;
-                }
-
-                let html = '';
-                data.matches.forEach(m => {
-                    let totalP1 = 0;
-                    let totalP2 = 0;
-                    
-                    let roundRows = m.rounds.map(r => {
-                        totalP1 += parseInt(r.p1_score);
-                        totalP2 += parseInt(r.p2_score);
-                        return `<li>Round ${r.round}: ${m.p1} (${r.p1_score}) vs ${m.p2} (${r.p2_score})</li>`;
-                    }).join('');
-
-                    // Format names with tactical stance badges for match title
-                    const p1WithMode = m.p1 + getModeBadge(m.p1_mode);
-                    const p2WithMode = m.p2 + getModeBadge(m.p2_mode);
-
-                    html += `
-                    <div class="match-card">
-                        <strong>Match ${m.designation || '#'+m.match_id}</strong>: ${p1WithMode} <em>(${totalP1})</em> vs ${p2WithMode} <em>(${totalP2})</em>
-                        <ul class="round-list">
-                        ${roundRows || '<li>No round specifics recorded</li>'}
-                        </ul>
-                    </div>
-                    `;
-                });
-                modalBody.innerHTML = html;
-            })
-            .catch(err => {
-                modalBody.innerHTML = '<p>Error loading match history.</p>';
-                console.error('Fetch error:', err);
+            const params = new URLSearchParams({
+                tournament_id: tournamentId,
+                glyph: glyph
             });
-    }
 
-        function closeGlyphModal() {
-        document.getElementById('glyphMatchModal').style.display = 'none';
+            fetch(`php/get_glyph_matches.php?${params.toString()}`)
+                .then(async response => {
+                    const text = await response.text();
+                    try {
+                        return JSON.parse(text);
+                    } catch (e) {
+                        throw new Error(`Invalid JSON response: ${text}`);
+                    }
+                })
+                .then(data => {
+                    if (!data.success || !data.matches || data.matches.length === 0) {
+                        modalBody.innerHTML = '<p>No matches found for this Glyph in this tournament.</p>';
+                        return;
+                    }
+
+                    let html = '';
+                    data.matches.forEach(m => {
+                        let totalP1 = 0;
+                        let totalP2 = 0;
+
+                        const roundRows = (m.rounds || []).map(r => {
+                            totalP1 += parseInt(r.p1_score, 10) || 0;
+                            totalP2 += parseInt(r.p2_score, 10) || 0;
+                            return `<li>Round ${r.round}: ${m.p1} (${r.p1_score}) vs ${m.p2} (${r.p2_score})</li>`;
+                        }).join('');
+
+                        const p1WithMode = m.p1 + getModeBadge(m.p1_mode);
+                        const p2WithMode = m.p2 + getModeBadge(m.p2_mode);
+
+                        html += `
+                        <div class="match-card">
+                            <strong>Match ${m.designation || '#' + m.match_id}</strong>: ${p1WithMode} <em>(${totalP1})</em> vs ${p2WithMode} <em>(${totalP2})</em>
+                            <ul class="round-list">
+                                ${roundRows || '<li>No round specifics recorded</li>'}
+                            </ul>
+                        </div>
+                        `;
+                    });
+                    modalBody.innerHTML = html;
+                })
+                .catch(err => {
+                    modalBody.innerHTML = '<p>Error loading match history.</p>';
+                    console.error('Fetch error:', err);
+                });
         }
 
+        function closeGlyphModal() {
+            document.getElementById('glyphMatchModal').style.display = 'none';
+        }
     </script>
 
 </body>
