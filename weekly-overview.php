@@ -6,6 +6,31 @@
 
     include_once __DIR__ . '/../../priv/db_conf_laniakea.php';
 
+    /**
+     * Match rebuild_glyph_stats.php collation-safe glyph keys so log lookups
+     * align with career/series_log entries.
+     */
+    function overviewGlyphKey(string $name): string
+    {
+        $upper = trim($name);
+        if ($upper === '') {
+            return '';
+        }
+        $upper = function_exists('mb_strtoupper') ? mb_strtoupper($upper, 'UTF-8') : strtoupper($upper);
+        $upper = preg_replace('/\s+/u', ' ', $upper) ?? $upper;
+        if (class_exists('Normalizer')) {
+            $decomposed = Normalizer::normalize($upper, Normalizer::FORM_D);
+            if ($decomposed !== false) {
+                $upper = preg_replace('/\p{Mn}+/u', '', $decomposed) ?? $upper;
+            }
+        }
+        $translit = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $upper);
+        if (is_string($translit) && $translit !== '') {
+            $upper = $translit;
+        }
+        return preg_replace('/\s+/', ' ', strtoupper(trim($upper))) ?? strtoupper(trim($upper));
+    }
+
     // 1. Resolve schedule_id (primary) with legacy series_id fallback
     $schedule_id = null;
     $legacy_series_param = null;
@@ -29,7 +54,6 @@
                     hs.weight_class,
                     hs.start_date,
                     hs.end_date,
-                    hs.glow_color,
                     s.id AS hshwr_series_id,
                     s.designation AS series_designation,
                     s.status AS series_status
@@ -51,7 +75,6 @@
                     hs.weight_class,
                     hs.start_date,
                     hs.end_date,
-                    hs.glow_color,
                     s.id AS hshwr_series_id,
                     s.designation AS series_designation,
                     s.status AS series_status
@@ -78,13 +101,12 @@
                     hs.weight_class,
                     hs.start_date,
                     hs.end_date,
-                    hs.glow_color,
                     s.id AS hshwr_series_id,
                     s.designation AS series_designation,
                     s.status AS series_status
                 FROM `hshwr_schedule` hs
                 LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
-                ORDER BY hs.start_date DESC, hs.id DESC
+                ORDER BY hs.end_date DESC, hs.id DESC
                 LIMIT 1
             ");
             $scheduleMeta = $latestSchedStmt->fetch(PDO::FETCH_ASSOC) ?: null;
@@ -94,6 +116,46 @@
         }
     } catch (PDOException $e) {
         $scheduleMeta = null;
+    }
+
+    // Resolve adjacent schedules for prev/next week navigation arrows
+    $prevSchedule = null;
+    $nextSchedule = null;
+    if ($scheduleMeta && !empty($scheduleMeta['schedule_id']) && !empty($scheduleMeta['end_date'])) {
+        try {
+            $prevStmt = $pdo->prepare("
+                SELECT id, series_code, season_year, entry_kind
+                FROM `hshwr_schedule`
+                WHERE end_date < :end_date
+                   OR (end_date = :end_date_eq AND id < :id)
+                ORDER BY end_date DESC, id DESC
+                LIMIT 1
+            ");
+            $prevStmt->execute([
+                ':end_date'    => $scheduleMeta['end_date'],
+                ':end_date_eq' => $scheduleMeta['end_date'],
+                ':id'          => (int)$scheduleMeta['schedule_id'],
+            ]);
+            $prevSchedule = $prevStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+
+            $nextStmt = $pdo->prepare("
+                SELECT id, series_code, season_year, entry_kind
+                FROM `hshwr_schedule`
+                WHERE end_date > :end_date
+                   OR (end_date = :end_date_eq AND id > :id)
+                ORDER BY end_date ASC, id ASC
+                LIMIT 1
+            ");
+            $nextStmt->execute([
+                ':end_date'    => $scheduleMeta['end_date'],
+                ':end_date_eq' => $scheduleMeta['end_date'],
+                ':id'          => (int)$scheduleMeta['schedule_id'],
+            ]);
+            $nextSchedule = $nextStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        } catch (PDOException $e) {
+            $prevSchedule = null;
+            $nextSchedule = null;
+        }
     }
 
     // Bridge key for legacy tournament/participant tables until stage-mapping is complete
@@ -260,77 +322,100 @@
         }
     }
 
-    /* Fetch Participation Counts & Medals Tally */
+    /* Fetch Pre-Series Participation Counts & Medals Tally from hshwr_glyph_series_log
+     * Strictly before the active schedule entry (< end_date, or same end_date with < id)
+     * so entering Glyphs never display badges earned during the current or future weeks. */
     $seriesCounts = [];
     $medals = [];
 
     try {
-        // 1. Participations count
-        $partStmt = $pdo->query("
-            SELECT sp.glyph_name, COUNT(DISTINCT sp.series_id) AS series_count 
-            FROM series_participants sp
-            WHERE sp.phase_id = '1'
-            GROUP BY sp.glyph_name
-        ");
-        while ($row = $partStmt->fetch(PDO::FETCH_ASSOC)) {
-            $seriesCounts[strtoupper($row['glyph_name'])] = (int)$row['series_count'];
+        if ($scheduleMeta && !empty($scheduleMeta['end_date']) && !empty($scheduleMeta['schedule_id'])) {
+            $logStmt = $pdo->prepare("
+                SELECT
+                    l.glyph_name,
+                    COALESCE(l.schedule_id, 0) AS effective_schedule_id,
+                    l.series_id,
+                    l.entry_kind,
+                    l.medal
+                FROM `hshwr_glyph_series_log` l
+                LEFT JOIN `hshwr_schedule` hs
+                    ON hs.id = l.schedule_id
+                WHERE (
+                    hs.id IS NOT NULL
+                    AND (
+                        hs.end_date < :cutoff_end_date
+                        OR (hs.end_date = :cutoff_end_date_eq AND hs.id < :cutoff_schedule_id)
+                    )
+                )
+                OR (
+                    hs.id IS NULL
+                    AND l.series_id IS NOT NULL
+                    AND :fallback_series_id IS NOT NULL
+                    AND l.series_id < :fallback_series_id_lt
+                    AND :cutoff_season_year <= 2026
+                )
+            ");
+            $logStmt->execute([
+                ':cutoff_end_date'       => $scheduleMeta['end_date'],
+                ':cutoff_end_date_eq'    => $scheduleMeta['end_date'],
+                ':cutoff_schedule_id'     => (int)$scheduleMeta['schedule_id'],
+                ':fallback_series_id'    => $series_id,
+                ':fallback_series_id_lt' => $series_id,
+                ':cutoff_season_year'    => (int)($scheduleMeta['season_year'] ?? 0),
+            ]);
+        } elseif ($series_id !== null && $series_id > 0) {
+            $logStmt = $pdo->prepare("
+                SELECT
+                    glyph_name,
+                    COALESCE(schedule_id, 0) AS effective_schedule_id,
+                    series_id,
+                    entry_kind,
+                    medal
+                FROM `hshwr_glyph_series_log`
+                WHERE series_id IS NOT NULL
+                  AND series_id < :max_series_id
+            ");
+            $logStmt->execute([':max_series_id' => $series_id]);
+        } else {
+            $logStmt = null;
         }
 
-        // 2. Fetch Medals across scheduled numeric series
-        $seriesList = $pdo->query("
-            SELECT series_code
-            FROM `hshwr_schedule`
-            WHERE entry_kind = 'SERIES' AND series_code REGEXP '^[0-9]+$'
-        ")->fetchAll(PDO::FETCH_COLUMN);
+        if ($logStmt !== null) {
+            $seenParticipationByGlyph = [];
+            while ($row = $logStmt->fetch(PDO::FETCH_ASSOC)) {
+                $key = overviewGlyphKey((string)$row['glyph_name']);
+                if ($key === '') {
+                    continue;
+                }
 
-        $finaleStmt = $pdo->prepare("
-            SELECT DISTINCT tournament_id 
-            FROM series_participants 
-            WHERE series_id = :series_desig AND (phase_id = '3' OR LOWER(group_label) = 'f')
-            LIMIT 1
-        ");
-        $matchesStmt = $pdo->prepare("
-            SELECT m.match_designation, UPPER(m.p1_glyph_name) AS p1, UPPER(m.p2_glyph_name) AS p2,
-                COALESCE(SUM(mr.p1_final_score), 0) AS total_p1, COALESCE(SUM(mr.p2_final_score), 0) AS total_p2
-            FROM matches m
-            LEFT JOIN match_rounds mr ON m.id = mr.match_id
-            WHERE m.tournament_id = :tournament_id
-            GROUP BY m.id, m.match_designation, m.p1_glyph_name, m.p2_glyph_name
-        ");
+                $effSchedId = (int)$row['effective_schedule_id'];
+                $rowSeriesId = (int)($row['series_id'] ?? 0);
+                $partBucket = $effSchedId > 0 ? ('S:' . $effSchedId) : ('N:' . $rowSeriesId);
 
-        foreach ($seriesList as $desig) {
-            $finaleStmt->execute([':series_desig' => (int)$desig]);
-            $tournamentId = $finaleStmt->fetchColumn();
+                if (!isset($seenParticipationByGlyph[$key][$partBucket])) {
+                    $seenParticipationByGlyph[$key][$partBucket] = true;
+                    $seriesCounts[$key] = ($seriesCounts[$key] ?? 0) + 1;
+                }
 
-            if (!$tournamentId) continue;
+                if (!isset($medals[$key])) {
+                    $medals[$key] = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
+                }
 
-            $matchesStmt->execute([':tournament_id' => $tournamentId]);
-
-            foreach ($matchesStmt->fetchAll(PDO::FETCH_ASSOC) as $match) {
-                $p1 = $match['p1'];
-                $p2 = $match['p2'];
-                if ($match['total_p1'] == $match['total_p2']) continue;
-
-                $winner = $match['total_p1'] > $match['total_p2'] ? $p1 : $p2;
-                $loser  = $match['total_p1'] > $match['total_p2'] ? $p2 : $p1;
-
-                if (!isset($medals[$winner])) $medals[$winner] = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
-                if (!isset($medals[$loser]))  $medals[$loser]  = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
-
-                $desigTag = strtoupper($match['match_designation']);
-                if (strpos($desigTag, '1/1') !== false) {
-                    $medals[$winner]['gold']++;
-                    $medals[$loser]['silver']++;
-                } elseif (strpos($desigTag, '1/2') !== false || strpos($desigTag, '2/2') !== false) {
-                    $medals[$loser]['bronze']++;
+                $medal = strtoupper((string)($row['medal'] ?? 'NONE'));
+                if ($medal === 'GOLD') {
+                    $medals[$key]['gold']++;
+                } elseif ($medal === 'SILVER') {
+                    $medals[$key]['silver']++;
+                } elseif ($medal === 'BRONZE') {
+                    $medals[$key]['bronze']++;
                 }
             }
         }
     } catch (PDOException $e) {
-        // Handle exception
+        $seriesCounts = [];
+        $medals = [];
     }
 ?>
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -347,6 +432,37 @@
         }
         a:link, a:visited { color: var(--accent-green); }
         a:hover { box-shadow: 0 0 20px var(--accent-green); }
+
+        /* Week Stepper Arrows */
+        .week-nav-arrows {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-left: 6px;
+            vertical-align: middle;
+        }
+        .week-arrow {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 22px;
+            height: 22px;
+            border: 1px solid rgba(66, 244, 133, 0.45);
+            border-radius: 3px;
+            text-decoration: none;
+            font-size: 0.95rem;
+            line-height: 1;
+            transition: background 0.15s ease, box-shadow 0.15s ease;
+        }
+        .week-arrow:hover {
+            background: rgba(66, 244, 133, 0.14);
+        }
+        .week-arrow.is-disabled {
+            opacity: 0.25;
+            pointer-events: none;
+            border-color: rgba(255, 255, 255, 0.2);
+            color: #888;
+        }
 
         /* Medal Badges */
         .glyph-badges { display: inline-flex; align-items: center; gap: 4px; }
@@ -462,7 +578,26 @@
         
         <!-- HEADER READOUTS -->
         <header>
-            <div class="title">Hashwar Series // Week <span id="weekNumber">-</span></div>
+            <div class="title">
+                Hashwar Series // Week <span id="weekNumber">-</span>
+                <span class="week-nav-arrows" aria-label="Week navigation">
+                    <?php if ($prevSchedule): ?>
+                        <a class="week-arrow"
+                           href="?schedule_id=<?php echo (int)$prevSchedule['id']; ?>"
+                           title="Previous: <?php echo htmlspecialchars((string)$prevSchedule['season_year'] . ' // ' . (string)$prevSchedule['series_code']); ?>">&lsaquo;</a>
+                    <?php else: ?>
+                        <span class="week-arrow is-disabled" aria-disabled="true">&lsaquo;</span>
+                    <?php endif; ?>
+
+                    <?php if ($nextSchedule): ?>
+                        <a class="week-arrow"
+                           href="?schedule_id=<?php echo (int)$nextSchedule['id']; ?>"
+                           title="Next: <?php echo htmlspecialchars((string)$nextSchedule['season_year'] . ' // ' . (string)$nextSchedule['series_code']); ?>">&rsaquo;</a>
+                    <?php else: ?>
+                        <span class="week-arrow is-disabled" aria-disabled="true">&rsaquo;</span>
+                    <?php endif; ?>
+                </span>
+            </div>
             <div id="gamestatus">
                 <span class="status-text">
                     Weekly Overview ( <span id="week-start">dd.mm.yyyy</span> - <span id="week-end">dd.mm.yyyy</span> )
@@ -624,7 +759,7 @@
                                         <div style="display: flex; gap: 10px;">
                                             <div style="flex: 1;">
                                                 <?php 
-                                                    $glyphKey = strtoupper($glyph['glyph_name']);
+                                                    $glyphKey = overviewGlyphKey((string)$glyph['glyph_name']);
                                                     $gMedals  = $medals[$glyphKey] ?? ['gold' => 0, 'silver' => 0, 'bronze' => 0];
                                                     $pCount   = $seriesCounts[$glyphKey] ?? 0;
                                                 ?>
@@ -637,7 +772,7 @@
                                                         <div class="chevrons-wrapper">
                                                             <?php 
                                                             if ($pCount > 0) {
-                                                                $golds = floor($pCount / 5);
+                                                                $golds = (int)floor($pCount / 5);
                                                                 $greens = $pCount % 5;
                                                                 for ($i = 0; $i < $golds; $i++) {
                                                                     echo '<svg width="7" height="10" viewBox="0 0 7 10" style="filter: drop-shadow(0 0 3px #f4d042); margin-right: 1px;"><polyline points="1,1 6,5 1,9" fill="none" stroke="#f4d042" stroke-width="2.2" stroke-linecap="round"/></svg>';
@@ -763,7 +898,7 @@
                                         <div style="display: flex; gap: 10px;">
                                             <div style="flex: 1;">
                                                 <?php 
-                                                    $glyphKey = strtoupper($glyph['glyph_name']);
+                                                    $glyphKey = overviewGlyphKey((string)$glyph['glyph_name']);
                                                     $gMedals  = $medals[$glyphKey] ?? ['gold' => 0, 'silver' => 0, 'bronze' => 0];
                                                     $pCount   = $seriesCounts[$glyphKey] ?? 0;
                                                 ?>
@@ -776,7 +911,7 @@
                                                         <div class="chevrons-wrapper">
                                                             <?php 
                                                             if ($pCount > 0) {
-                                                                $golds = floor($pCount / 5);
+                                                                $golds = (int)floor($pCount / 5);
                                                                 $greens = $pCount % 5;
                                                                 for ($i = 0; $i < $golds; $i++) {
                                                                     echo '<svg width="7" height="10" viewBox="0 0 7 10" style="filter: drop-shadow(0 0 3px #f4d042); margin-right: 1px;"><polyline points="1,1 6,5 1,9" fill="none" stroke="#f4d042" stroke-width="2.2" stroke-linecap="round"/></svg>';
