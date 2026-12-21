@@ -31,12 +31,15 @@
         return preg_replace('/\s+/', ' ', strtoupper(trim($upper))) ?? strtoupper(trim($upper));
     }
 
-    // 1. Resolve schedule_id (primary) with legacy series_id fallback
+    // 1. Resolve schedule_id (primary), optional hshwr_series_id, or legacy series_id fallback
     $schedule_id = null;
+    $requested_series_id = null;
     $legacy_series_param = null;
 
     if (isset($_GET['schedule_id']) && ctype_digit((string)$_GET['schedule_id'])) {
         $schedule_id = (int)$_GET['schedule_id'];
+    } elseif (isset($_GET['hshwr_series_id']) && ctype_digit((string)$_GET['hshwr_series_id'])) {
+        $requested_series_id = (int)$_GET['hshwr_series_id'];
     } elseif (isset($_GET['series_id']) && ctype_digit((string)$_GET['series_id'])) {
         $legacy_series_param = (int)$_GET['series_id'];
     }
@@ -64,6 +67,30 @@
             ");
             $metaStmt->execute([$schedule_id]);
             $scheduleMeta = $metaStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        } elseif ($requested_series_id !== null) {
+            $seriesStmt = $pdo->prepare("
+                SELECT
+                    hs.id AS schedule_id,
+                    hs.season_year,
+                    hs.entry_kind,
+                    hs.series_code,
+                    hs.season_block,
+                    hs.weight_class,
+                    hs.start_date,
+                    hs.end_date,
+                    s.id AS hshwr_series_id,
+                    s.designation AS series_designation,
+                    s.status AS series_status
+                FROM `hshwr_series` s
+                INNER JOIN `hshwr_schedule` hs ON hs.id = s.schedule_id
+                WHERE s.id = ?
+                LIMIT 1
+            ");
+            $seriesStmt->execute([$requested_series_id]);
+            $scheduleMeta = $seriesStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+            if ($scheduleMeta) {
+                $schedule_id = (int)$scheduleMeta['schedule_id'];
+            }
         } elseif ($legacy_series_param !== null) {
             $bridgeStmt = $pdo->prepare("
                 SELECT
@@ -158,46 +185,36 @@
         }
     }
 
-    // Bridge key for legacy tournament/participant tables until stage-mapping is complete
-    $series_id = $legacy_series_param;
-    if ($series_id === null && $scheduleMeta && !empty($scheduleMeta['series_code']) && preg_match('/^\d+$/', (string)$scheduleMeta['series_code'])) {
-        $series_id = (int)$scheduleMeta['series_code'];
-    }
-    if ($series_id === null && $schedule_id === null) {
-        try {
-            $latestStmt = $pdo->query("SELECT MAX(series_id) AS latest FROM series_participants");
-            $result = $latestStmt->fetch(PDO::FETCH_ASSOC);
-            $series_id = !empty($result['latest']) ? (int)$result['latest'] : null;
-        } catch (PDOException $e) {
-            $series_id = null;
-        }
-    }
+    // Canonical hshwr_series.id for both SERIES and PLAYOFF entries (no branching)
+    $hshwrSeriesId = !empty($scheduleMeta['hshwr_series_id']) ? (int)$scheduleMeta['hshwr_series_id'] : null;
 
     // Header label & dates from hshwr_schedule
-    $weekNumberLabel = $scheduleMeta['series_code'] ?? ($series_id ? sprintf('%02d', $series_id) : '-');
+    $weekNumberLabel = $scheduleMeta['series_code'] ?? ($hshwrSeriesId ? (string)$hshwrSeriesId : '-');
     $seriesDates = ['start' => 'dd.mm.yyyy', 'end' => 'dd.mm.yyyy'];
     if ($scheduleMeta && !empty($scheduleMeta['start_date']) && !empty($scheduleMeta['end_date'])) {
         $seriesDates['start'] = date('d.m.Y', strtotime($scheduleMeta['start_date']));
         $seriesDates['end']   = date('d.m.Y', strtotime($scheduleMeta['end_date']));
     }
 
-    /* First Draw (assigning 32 Glyphs to 4 groups) */
+    /* First Draw (assigning Glyphs to groups) */
     $firstDraw = [];
-    if ($series_id) {
+    if ($hshwrSeriesId) {
         try {
-            $query = $pdo->prepare("SELECT 
-                sp.glyph_name, 
-                sp.group_label,
-                g.ITERATIONS, 
-                g.PEAK, 
-                g.BIN, 
+            $query = $pdo->prepare("SELECT
+                hsp.glyph_name,
+                hsp.group_label,
+                g.ITERATIONS,
+                g.PEAK,
+                g.BIN,
                 g.HASH,
                 g.OWNER
-            FROM `series_participants` sp
-            INNER JOIN `GLYPHREG` g ON sp.glyph_name = g.BATTLE_NAME
-            WHERE sp.series_id = ? AND sp.phase_id = '1'
-            ORDER BY sp.id;");
-            $query->execute([$series_id]);
+            FROM `hshwr_series_participants` hsp
+            INNER JOIN `GLYPHREG` g
+                ON UPPER(TRIM(hsp.glyph_name)) COLLATE utf8mb4_unicode_ci
+                = UPPER(TRIM(g.BATTLE_NAME)) COLLATE utf8mb4_unicode_ci
+            WHERE hsp.hshwr_series_id = ? AND hsp.phase_id = '1'
+            ORDER BY hsp.id");
+            $query->execute([$hshwrSeriesId]);
             $firstDraw = $query->fetchAll(PDO::FETCH_ASSOC);
         } catch (PDOException $e) {
             $firstDraw = [];
@@ -206,25 +223,28 @@
 
     /* Phase 1 (Group Phase) */
     $phase1 = [];
-    if ($series_id) {
+    if ($hshwrSeriesId) {
         try {
-            $query = $pdo->prepare("SELECT 
-                sp.glyph_name, sp.group_label, sp.MODE, sp.tournament_id,
+            $query = $pdo->prepare("SELECT
+                hsp.glyph_name,
+                hsp.group_label,
+                hsp.mode,
+                hsp.tournament_id,
                 SUM(
-                    CASE 
-                        WHEN m.p1_glyph_name = sp.glyph_name THEN mr.p1_final_score 
-                        WHEN m.p2_glyph_name = sp.glyph_name THEN mr.p2_final_score 
-                        ELSE 0 
+                    CASE
+                        WHEN m.p1_glyph_name = hsp.glyph_name THEN mr.p1_final_score
+                        WHEN m.p2_glyph_name = hsp.glyph_name THEN mr.p2_final_score
+                        ELSE 0
                     END
                 ) AS total_score
-            FROM series_participants sp
-            JOIN matches m ON sp.tournament_id = m.tournament_id 
-                AND (sp.glyph_name = m.p1_glyph_name OR sp.glyph_name = m.p2_glyph_name)
-            JOIN match_rounds mr ON m.id = mr.match_id
-            WHERE sp.series_id = ? AND sp.phase_id = '1'
-            GROUP BY sp.glyph_name, sp.group_label, sp.MODE, sp.tournament_id
-            ORDER BY sp.group_label ASC, total_score DESC;");
-            $query->execute([$series_id]);
+            FROM `hshwr_series_participants` hsp
+            JOIN `matches` m ON hsp.tournament_id = m.tournament_id
+                AND (hsp.glyph_name = m.p1_glyph_name OR hsp.glyph_name = m.p2_glyph_name)
+            JOIN `match_rounds` mr ON m.id = mr.match_id
+            WHERE hsp.hshwr_series_id = ? AND hsp.phase_id = '1'
+            GROUP BY hsp.glyph_name, hsp.group_label, hsp.mode, hsp.tournament_id
+            ORDER BY hsp.group_label ASC, total_score DESC");
+            $query->execute([$hshwrSeriesId]);
             $phase1 = $query->fetchAll(PDO::FETCH_ASSOC);
         } catch (PDOException $e) {
             $phase1 = [];
@@ -232,49 +252,49 @@
     }
 
     /* Common data retrieval function for phase 2 and 3 */
-    function getTournamentMatches($pdo, $seriesId, $phaseId) {
-        $sql = "SELECT 
-                    m.tournament_id, 
+    function getTournamentMatches(PDO $pdo, int $hshwrSeriesId, string $phaseId): array {
+        $sql = "SELECT
+                    m.tournament_id,
                     m.id AS match_id,
-                    sp.group_label,
-                    m.p1_glyph_name, 
+                    hsp.group_label,
+                    m.p1_glyph_name,
                     m.p2_glyph_name,
-                    sp1.MODE AS p1_mode,
-                    sp2.MODE AS p2_mode,
+                    hsp1.mode AS p1_mode,
+                    hsp2.mode AS p2_mode,
                     CASE WHEN mr.total_p1 > mr.total_p2 THEN 1 ELSE 0 END AS p1_win,
                     CASE WHEN mr.total_p2 > mr.total_p1 THEN 1 ELSE 0 END AS p2_win,
                     mr.total_p1,
                     mr.total_p2
                 FROM `matches` m
                 INNER JOIN (
-                    SELECT DISTINCT tournament_id, group_label 
-                    FROM `series_participants` 
-                    WHERE series_id = :series_id1 AND phase_id = :phase_id1
-                ) sp ON m.tournament_id = sp.tournament_id
-                LEFT JOIN `series_participants` sp1 ON sp1.series_id = :series_id2 
-                    AND sp1.phase_id = :phase_id2 
-                    AND sp1.glyph_name = m.p1_glyph_name
-                LEFT JOIN `series_participants` sp2 ON sp2.series_id = :series_id3 
-                    AND sp2.phase_id = :phase_id3 
-                    AND sp2.glyph_name = m.p2_glyph_name
+                    SELECT DISTINCT tournament_id, group_label
+                    FROM `hshwr_series_participants`
+                    WHERE hshwr_series_id = :series_id1 AND phase_id = :phase_id1
+                ) hsp ON m.tournament_id = hsp.tournament_id
+                LEFT JOIN `hshwr_series_participants` hsp1 ON hsp1.hshwr_series_id = :series_id2
+                    AND hsp1.phase_id = :phase_id2
+                    AND hsp1.glyph_name = m.p1_glyph_name
+                LEFT JOIN `hshwr_series_participants` hsp2 ON hsp2.hshwr_series_id = :series_id3
+                    AND hsp2.phase_id = :phase_id3
+                    AND hsp2.glyph_name = m.p2_glyph_name
                 LEFT JOIN (
-                    SELECT 
-                        match_id, 
-                        SUM(p1_final_score) AS total_p1, 
+                    SELECT
+                        match_id,
+                        SUM(p1_final_score) AS total_p1,
                         SUM(p2_final_score) AS total_p2
                     FROM `match_rounds`
                     GROUP BY match_id
                 ) mr ON m.id = mr.match_id
-                ORDER BY sp.group_label ASC, m.id ASC";
+                ORDER BY hsp.group_label ASC, m.id ASC";
 
         $query = $pdo->prepare($sql);
         $query->execute([
-            'series_id1' => $seriesId,
+            'series_id1' => $hshwrSeriesId,
             'phase_id1'  => $phaseId,
-            'series_id2' => $seriesId,
+            'series_id2' => $hshwrSeriesId,
             'phase_id2'  => $phaseId,
-            'series_id3' => $seriesId,
-            'phase_id3'  => $phaseId
+            'series_id3' => $hshwrSeriesId,
+            'phase_id3'  => $phaseId,
         ]);
 
         return $query->fetchAll(PDO::FETCH_ASSOC);
@@ -282,30 +302,32 @@
 
     /* Phase 2 (Redemption Day) */
     $phase2 = [];
-    if ($series_id) {
+    if ($hshwrSeriesId) {
         try {
-            $phase2 = getTournamentMatches($pdo, $series_id, '2');
+            $phase2 = getTournamentMatches($pdo, $hshwrSeriesId, '2');
         } catch (PDOException $e) {
             $phase2 = [];
         }
     }
 
-    /* Final Draw (assigning the 16 contestants randomly to match brackets) */
+    /* Final Draw (assigning the qualifying contestants to match brackets) */
     $finalDraw = [];
-    if ($series_id) {
+    if ($hshwrSeriesId) {
         try {
-            $query = $pdo->prepare("SELECT 
-                sp.glyph_name, 
-                g.ITERATIONS, 
-                g.PEAK, 
-                g.BIN, 
+            $query = $pdo->prepare("SELECT
+                hsp.glyph_name,
+                g.ITERATIONS,
+                g.PEAK,
+                g.BIN,
                 g.HASH,
                 g.OWNER
-            FROM `series_participants` sp
-            INNER JOIN `GLYPHREG` g ON sp.glyph_name = g.BATTLE_NAME
-            WHERE sp.series_id = ? AND sp.phase_id = '3'
-            ORDER BY sp.id;");
-            $query->execute([$series_id]);
+            FROM `hshwr_series_participants` hsp
+            INNER JOIN `GLYPHREG` g
+                ON UPPER(TRIM(hsp.glyph_name)) COLLATE utf8mb4_unicode_ci
+                = UPPER(TRIM(g.BATTLE_NAME)) COLLATE utf8mb4_unicode_ci
+            WHERE hsp.hshwr_series_id = ? AND hsp.phase_id = '3'
+            ORDER BY hsp.id");
+            $query->execute([$hshwrSeriesId]);
             $finalDraw = $query->fetchAll(PDO::FETCH_ASSOC);
         } catch (PDOException $e) {
             $finalDraw = [];
@@ -314,9 +336,9 @@
 
     /* Phase 3 (Final Tournament) */
     $phase3 = [];
-    if ($series_id) {
+    if ($hshwrSeriesId) {
         try {
-            $phase3 = getTournamentMatches($pdo, $series_id, '3');
+            $phase3 = getTournamentMatches($pdo, $hshwrSeriesId, '3');
         } catch (PDOException $e) {
             $phase3 = [];
         }
@@ -359,11 +381,11 @@
                 ':cutoff_end_date'       => $scheduleMeta['end_date'],
                 ':cutoff_end_date_eq'    => $scheduleMeta['end_date'],
                 ':cutoff_schedule_id'     => (int)$scheduleMeta['schedule_id'],
-                ':fallback_series_id'    => $series_id,
-                ':fallback_series_id_lt' => $series_id,
+                ':fallback_series_id'    => $legacy_series_param,
+                ':fallback_series_id_lt' => $legacy_series_param,
                 ':cutoff_season_year'    => (int)($scheduleMeta['season_year'] ?? 0),
             ]);
-        } elseif ($series_id !== null && $series_id > 0) {
+        } elseif ($legacy_series_param !== null && $legacy_series_param > 0) {
             $logStmt = $pdo->prepare("
                 SELECT
                     glyph_name,
@@ -375,7 +397,7 @@
                 WHERE series_id IS NOT NULL
                   AND series_id < :max_series_id
             ");
-            $logStmt->execute([':max_series_id' => $series_id]);
+            $logStmt->execute([':max_series_id' => $legacy_series_param]);
         } else {
             $logStmt = null;
         }
@@ -575,7 +597,7 @@
 
     <!-- PRIMARY ENCOMPASSING OUTER FRAME -->
     <div class="outer-frame">
-        
+
         <!-- HEADER READOUTS -->
         <header>
             <div class="title">
@@ -608,14 +630,14 @@
                     <?php endif; ?>
                 </span>
                 <span class="back-link">
-                    <a href="https://lifehashes.net/hashwar-scheduler/weekly-series.php" target="_parent">[ BACK ]</a>
+                    <a href="weekly-series.php" target="_parent">[ BACK ]</a>
                 </span>
             </div>
         </header>
 
         <!-- CONTROL PANEL WORKSPACE -->
         <div class="console-container">
-            
+
             <!-- Hidden State Flags -->
             <input type="radio" name="console-tabs" id="tab-1" class="tab-state" checked>
             <input type="radio" name="console-tabs" id="tab-2" class="tab-state">
@@ -625,7 +647,7 @@
 
             <!-- GRAPHIC RICH FILING CONTAINER LABELS -->
             <div class="tab-headers">
-                
+
                 <!-- CARD TAB 1 -->
                 <label for="tab-1" class="tab-card">
                     <span class="tab-card-title">GROUP DRAWS</span>
@@ -732,7 +754,7 @@
 
             <!-- CENTRAL INTERACTIVE VIEWPORT PANEL -->
             <main class="content-panel">
-                
+
                 <!-- Tab Section 1 -->
                 <div id="content-1" class="tab-content">
                     <h2>[00 // GROUP DRAWS]</h2>
@@ -749,16 +771,16 @@
 
                                 <?php foreach ($firstDraw as $glyph): ?>
                                     <?php if (strtoupper($glyph['group_label']) !== $groupLetter) continue; ?>
-                                    <div class="glyph-matrix-card" 
-                                        data-gens="<?php echo $glyph['ITERATIONS']; ?>" 
+                                    <div class="glyph-matrix-card"
+                                        data-gens="<?php echo $glyph['ITERATIONS']; ?>"
                                         data-peak="<?php echo $glyph['PEAK']; ?>"
                                         data-originBin="<?php echo $glyph['BIN']; ?>"
-                                        data-originHash="<?php echo $glyph['HASH']; ?>" 
+                                        data-originHash="<?php echo $glyph['HASH']; ?>"
                                         data-name="<?php echo htmlspecialchars($glyph['glyph_name']); ?>">
 
                                         <div style="display: flex; gap: 10px;">
                                             <div style="flex: 1;">
-                                                <?php 
+                                                <?php
                                                     $glyphKey = overviewGlyphKey((string)$glyph['glyph_name']);
                                                     $gMedals  = $medals[$glyphKey] ?? ['gold' => 0, 'silver' => 0, 'bronze' => 0];
                                                     $pCount   = $seriesCounts[$glyphKey] ?? 0;
@@ -770,7 +792,7 @@
                                                         <?php if ($gMedals['silver'] > 0): ?><span class="medal-badge medal-silver" title="<?php echo $gMedals['silver']; ?> Silver">★ <?php echo $gMedals['silver']; ?></span><?php endif; ?>
                                                         <?php if ($gMedals['bronze'] > 0): ?><span class="medal-badge medal-bronze" title="<?php echo $gMedals['bronze']; ?> Bronze">★ <?php echo $gMedals['bronze']; ?></span><?php endif; ?>
                                                         <div class="chevrons-wrapper">
-                                                            <?php 
+                                                            <?php
                                                             if ($pCount > 0) {
                                                                 $golds = (int)floor($pCount / 5);
                                                                 $greens = $pCount % 5;
@@ -885,19 +907,19 @@
                                     <span style="font-size: 0.65rem; color: #888;">#</span>
                                 </h3>
                                 <?php foreach ($finalDraw as $index => $glyph): ?>
-                                    <?php 
+                                    <?php
                                     if ($groupLetter === 'LEFT' && $index >= 8) continue;
                                     if ($groupLetter === 'RIGHT' && $index < 8) continue;
                                     ?>
-                                    <div class="glyph-matrix-card" 
-                                        data-gens="<?php echo $glyph['ITERATIONS']; ?>" 
+                                    <div class="glyph-matrix-card"
+                                        data-gens="<?php echo $glyph['ITERATIONS']; ?>"
                                         data-peak="<?php echo $glyph['PEAK']; ?>"
                                         data-originBin="<?php echo $glyph['BIN']; ?>"
-                                        data-originHash="<?php echo $glyph['HASH']; ?>" 
+                                        data-originHash="<?php echo $glyph['HASH']; ?>"
                                         data-name="<?php echo htmlspecialchars($glyph['glyph_name']); ?>">
                                         <div style="display: flex; gap: 10px;">
                                             <div style="flex: 1;">
-                                                <?php 
+                                                <?php
                                                     $glyphKey = overviewGlyphKey((string)$glyph['glyph_name']);
                                                     $gMedals  = $medals[$glyphKey] ?? ['gold' => 0, 'silver' => 0, 'bronze' => 0];
                                                     $pCount   = $seriesCounts[$glyphKey] ?? 0;
@@ -909,7 +931,7 @@
                                                         <?php if ($gMedals['silver'] > 0): ?><span class="medal-badge medal-silver" title="<?php echo $gMedals['silver']; ?> Silver">★ <?php echo $gMedals['silver']; ?></span><?php endif; ?>
                                                         <?php if ($gMedals['bronze'] > 0): ?><span class="medal-badge medal-bronze" title="<?php echo $gMedals['bronze']; ?> Bronze">★ <?php echo $gMedals['bronze']; ?></span><?php endif; ?>
                                                         <div class="chevrons-wrapper">
-                                                            <?php 
+                                                            <?php
                                                             if ($pCount > 0) {
                                                                 $golds = (int)floor($pCount / 5);
                                                                 $greens = $pCount % 5;
@@ -1062,7 +1084,7 @@
 
         document.addEventListener('DOMContentLoaded', () => {
             const scheduleId = getURLParameter('schedule_id') || <?php echo json_encode($schedule_id); ?>;
-            const legacySeriesId = getURLParameter('series_id') || <?php echo json_encode($series_id); ?>;
+            const seriesId = getURLParameter('hshwr_series_id') || getURLParameter('series_id') || <?php echo json_encode($hshwrSeriesId); ?>;
             const weekLabel = <?php echo json_encode($weekNumberLabel); ?>;
 
             firstDraw = <?php echo json_encode($firstDraw); ?>;
@@ -1071,7 +1093,7 @@
             finalDraw = <?php echo json_encode($finalDraw); ?>;
             phase3 = <?php echo json_encode($phase3); ?>;
 
-            document.getElementById("weekNumber").innerText = weekLabel || scheduleId || legacySeriesId || '-';
+            document.getElementById("weekNumber").innerText = weekLabel || scheduleId || seriesId || '-';
 
             if (firstDraw.length > 0) { renderGlyphPreviews(); }
             if (phase1.length > 0) { populatePhase(1); }
@@ -1131,7 +1153,7 @@
 
                         if (tbody) {
                             const rowClass = rank <= 3 ? 'row-advance' : (rank <= 7 ? 'row-redemption' : 'row-pruned');
-                            const modeSuffix = getModeBadge(p.MODE);
+                            const modeSuffix = getModeBadge(p.mode ?? p.MODE);
                             const glyphClickable = `<span class="glyph-link" data-glyph="${p.glyph_name}" data-tournament-id="${p.tournament_id}">${p.glyph_name}</span>`;
 
                             tbody.insertAdjacentHTML('beforeend', `
