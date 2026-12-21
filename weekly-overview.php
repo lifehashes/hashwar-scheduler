@@ -209,9 +209,7 @@
                 g.HASH,
                 g.OWNER
             FROM `hshwr_series_participants` hsp
-            INNER JOIN `GLYPHREG` g
-                ON UPPER(TRIM(hsp.glyph_name)) COLLATE utf8mb4_unicode_ci
-                = UPPER(TRIM(g.BATTLE_NAME)) COLLATE utf8mb4_unicode_ci
+            INNER JOIN `GLYPHREG` g ON UPPER(TRIM(hsp.glyph_name)) = UPPER(TRIM(g.BATTLE_NAME))
             WHERE hsp.hshwr_series_id = ? AND hsp.phase_id = '1'
             ORDER BY hsp.id");
             $query->execute([$hshwrSeriesId]);
@@ -322,9 +320,7 @@
                 g.HASH,
                 g.OWNER
             FROM `hshwr_series_participants` hsp
-            INNER JOIN `GLYPHREG` g
-                ON UPPER(TRIM(hsp.glyph_name)) COLLATE utf8mb4_unicode_ci
-                = UPPER(TRIM(g.BATTLE_NAME)) COLLATE utf8mb4_unicode_ci
+            INNER JOIN `GLYPHREG` g ON UPPER(TRIM(hsp.glyph_name)) = UPPER(TRIM(g.BATTLE_NAME))
             WHERE hsp.hshwr_series_id = ? AND hsp.phase_id = '3'
             ORDER BY hsp.id");
             $query->execute([$hshwrSeriesId]);
@@ -496,6 +492,38 @@
         /* Chevrons */
         .pip-rookie-label { font-size: 0.6rem; font-family: monospace; color: #888; border: 1px dashed #555; padding: 0 3px; border-radius: 2px; }
         .chevrons-wrapper { display: inline-flex; align-items: center; vertical-align: middle; margin-left: 4px; gap: 1px; }
+
+        /* Bracket & Finale Truncation (prevents grid blowout from long glyph names) */
+        .brackets-wrapper > .bracket-column {
+            min-width: 0;
+        }
+        .matchup-card {
+            min-width: 0;
+            overflow: hidden;
+        }
+        .matchup-slot {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            min-width: 0;
+        }
+        .matchup-slot .glyph-label {
+            flex: 1 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .matchup-slot .score {
+            flex: 0 0 auto;
+            white-space: nowrap;
+        }
+        #weekly-champion-podium {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
 
         /* Detailed match and round data for the group phase modal */
         .glyph-link {
@@ -875,17 +903,17 @@
                                 </h3>
                                 <div class="bracket-round-header">Semi-Finals</div>
                                 <div class="matchup-card" style="margin-bottom: 10px;">
-                                    <div class="matchup-slot"><span>4th: [Awaiting Data]</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>7th: [Awaiting Data]</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">4th: [Awaiting Data]</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">7th: [Awaiting Data]</span><span class="score">--</span></div>
                                 </div>
                                 <div class="matchup-card" style="margin-bottom: 15px;">
-                                    <div class="matchup-slot"><span>5th: [Awaiting Data]</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>6th: [Awaiting Data]</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">5th: [Awaiting Data]</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">6th: [Awaiting Data]</span><span class="score">--</span></div>
                                 </div>
                                 <div class="bracket-round-header">Bracket Final (Winner Advances)</div>
                                 <div class="matchup-card">
-                                    <div class="matchup-slot"><span>M1 Winner</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>M2 Winner</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M1 Winner</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M2 Winner</span><span class="score">--</span></div>
                                     <div class="match-meta">SLOT 1<?php echo (ord($groupLetter) - 65); ?> // FINALS PROJECTION</div>
                                 </div>
                             </div>
@@ -975,8 +1003,8 @@
                             <div class="bracket-round-header">Round of 16 (Left)</div>
                             <?php for ($m = 1; $m <= 4; $m++): ?>
                                 <div class="matchup-card" data-index="<?php echo $m-1; ?>">
-                                    <div class="matchup-slot"><span>[Seed / Draw Slot]</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>[Seed / Draw Slot]</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">[Seed / Draw Slot]</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">[Seed / Draw Slot]</span><span class="score">--</span></div>
                                     <div class="match-meta">FINALS // MATCH 0<?php echo $m; ?></div>
                                 </div>
                             <?php endfor; ?>
@@ -985,8 +1013,8 @@
                             <div class="bracket-round-header">Quarter-Finals</div>
                             <?php for ($m = 1; $m <= 2; $m++): ?>
                                 <div class="matchup-card" data-index="<?php echo $m-1+8; ?>">
-                                    <div class="matchup-slot"><span>M<?php echo ($m * 2) - 1; ?> Winner</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>M<?php echo ($m * 2); ?> Winner</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M<?php echo ($m * 2) - 1; ?> Winner</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M<?php echo ($m * 2); ?> Winner</span><span class="score">--</span></div>
                                     <div class="match-meta">FINALS // MATCH 0<?php echo 8 + $m; ?></div>
                                 </div>
                             <?php endfor; ?>
@@ -994,8 +1022,8 @@
                         <div class="bracket-column" style="display: flex; flex-direction: column; justify-content: center; height: 100%; min-height: 440px;">
                             <div class="bracket-round-header">Semi-Final 1</div>
                             <div class="matchup-card" data-index="12">
-                                <div class="matchup-slot"><span>M09 Winner</span><span class="score">--</span></div>
-                                <div class="matchup-slot"><span>M10 Winner</span><span class="score">--</span></div>
+                                <div class="matchup-slot"><span class="glyph-label">M09 Winner</span><span class="score">--</span></div>
+                                <div class="matchup-slot"><span class="glyph-label">M10 Winner</span><span class="score">--</span></div>
                                 <div class="match-meta">SEMI 1 // MATCH 13</div>
                             </div>
                         </div>
@@ -1003,16 +1031,16 @@
                             <div style="width: 100%; text-align: center;">
                                 <div class="bracket-round-header" style="text-align: center; color: var(--accent-green); letter-spacing: 2px;">Grand Championship</div>
                                 <div class="matchup-card" style="border: 1px solid var(--accent-green); box-shadow: 0 0 15px rgba(66, 244, 133, 0.15);" data-index="14">
-                                    <div class="matchup-slot"><span>M13 Champion</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>M14 Champion</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M13 Champion</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M14 Champion</span><span class="score">--</span></div>
                                     <div class="match-meta" style="color: var(--accent-green);">FINALS // MATCH 15</div>
                                 </div>
                             </div>
                             <div style="width: 100%; text-align: center; opacity: 0.85;">
                                 <div class="bracket-round-header" style="text-align: center; color: #f4d042; letter-spacing: 1px;">3rd Place Playoff</div>
                                 <div class="matchup-card" style="border: 1px solid rgba(244, 208, 66, 0.4);" data-index="15">
-                                    <div class="matchup-slot"><span>M13 Loser</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>M14 Loser</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M13 Loser</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M14 Loser</span><span class="score">--</span></div>
                                     <div class="match-meta" style="color: #f4d042;">BRONZE // MATCH 16</div>
                                 </div>
                             </div>
@@ -1026,8 +1054,8 @@
                         <div class="bracket-column" style="display: flex; flex-direction: column; justify-content: center; height: 100%; min-height: 440px;">
                             <div class="bracket-round-header" style="text-align: right;">Semi-Final 2</div>
                             <div class="matchup-card" data-index="13">
-                                <div class="matchup-slot"><span>M11 Winner</span><span class="score">--</span></div>
-                                <div class="matchup-slot"><span>M12 Winner</span><span class="score">--</span></div>
+                                <div class="matchup-slot"><span class="glyph-label">M11 Winner</span><span class="score">--</span></div>
+                                <div class="matchup-slot"><span class="glyph-label">M12 Winner</span><span class="score">--</span></div>
                                 <div class="match-meta">SEMI 2 // MATCH 14</div>
                             </div>
                         </div>
@@ -1035,8 +1063,8 @@
                             <div class="bracket-round-header" style="text-align: right;">Quarter-Finals</div>
                             <?php for ($m = 3; $m <= 4; $m++): ?>
                                 <div class="matchup-card" data-index="<?php echo $m-1+8; ?>">
-                                    <div class="matchup-slot"><span>M<?php echo ($m * 2) - 1; ?> Winner</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>M<?php echo ($m * 2); ?> Winner</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M<?php echo ($m * 2) - 1; ?> Winner</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">M<?php echo ($m * 2); ?> Winner</span><span class="score">--</span></div>
                                     <div class="match-meta">FINALS // MATCH <?php echo 8 + $m; ?></div>
                                 </div>
                             <?php endfor; ?>
@@ -1045,8 +1073,8 @@
                             <div class="bracket-round-header" style="text-align: right;">Round of 16 (Right)</div>
                             <?php for ($m = 5; $m <= 8; $m++): ?>
                                 <div class="matchup-card" data-index="<?php echo $m-1; ?>">
-                                    <div class="matchup-slot"><span>[Seed / Draw Slot]</span><span class="score">--</span></div>
-                                    <div class="matchup-slot"><span>[Seed / Draw Slot]</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">[Seed / Draw Slot]</span><span class="score">--</span></div>
+                                    <div class="matchup-slot"><span class="glyph-label">[Seed / Draw Slot]</span><span class="score">--</span></div>
                                     <div class="match-meta">FINALS // MATCH 0<?php echo $m; ?></div>
                                 </div>
                             <?php endfor; ?>
@@ -1110,6 +1138,20 @@
             return urlParams.get(myParameter);
         }
 
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        function formatGlyphSlotLabel(name, mode) {
+            const full = (name || '') + getModeBadge(mode);
+            const escaped = escapeHtml(full);
+            return `<span class="glyph-label" title="${escaped}">${escaped}</span>`;
+        }
+
         function renderGlyphPreviews() {
             document.querySelectorAll('.glyph-preview').forEach(container => {
                 const card = container.closest('.glyph-matrix-card');
@@ -1136,7 +1178,7 @@
                 document.querySelectorAll('.group-table tbody').forEach(el => el.innerHTML = '');
                 document.querySelectorAll('.matchup-card .matchup-slot').forEach(el => {
                     if (!el.parentElement.querySelector('.match-meta')) {
-                        el.innerHTML = '<span>--</span><span class="score">--</span>';
+                        el.innerHTML = '<span class="glyph-label">--</span><span class="score">--</span>';
                     }
                 });
 
@@ -1154,13 +1196,13 @@
                         if (tbody) {
                             const rowClass = rank <= 3 ? 'row-advance' : (rank <= 7 ? 'row-redemption' : 'row-pruned');
                             const modeSuffix = getModeBadge(p.mode ?? p.MODE);
-                            const glyphClickable = `<span class="glyph-link" data-glyph="${p.glyph_name}" data-tournament-id="${p.tournament_id}">${p.glyph_name}</span>`;
+                            const glyphClickable = `<span class="glyph-link" data-glyph="${escapeHtml(p.glyph_name)}" data-tournament-id="${escapeHtml(p.tournament_id)}">${escapeHtml(p.glyph_name)}</span>`;
 
                             tbody.insertAdjacentHTML('beforeend', `
                                 <tr class="${rowClass}">
                                     <td>0${rank}</td>
-                                    <td>${glyphClickable}${modeSuffix}</td>
-                                    <td style="text-align: right;">${p.total_score}</td>
+                                    <td>${glyphClickable}${escapeHtml(modeSuffix)}</td>
+                                    <td style="text-align: right;">${escapeHtml(p.total_score)}</td>
                                 </tr>
                             `);
                         }
@@ -1169,7 +1211,8 @@
                             const slotMap = { 4: 0, 7: 1, 5: 2, 6: 3 };
                             const targetSlot = redemptionCard.querySelectorAll('.matchup-slot')[slotMap[rank]];
                             if (targetSlot) {
-                                targetSlot.innerHTML = `<span>${rank}th: ${p.glyph_name}</span><span class="score"></span>`;
+                                const label = `${rank}th: ${p.glyph_name}`;
+                                targetSlot.innerHTML = `<span class="glyph-label" title="${escapeHtml(label)}">${escapeHtml(label)}</span><span class="score"></span>`;
                             }
                         }
                     });
@@ -1186,8 +1229,8 @@
                         const match = groups[groupLetter] ? groups[groupLetter][i] : null;
                         if (!match) continue;
 
-                        const g1 = match.p1_glyph_name + getModeBadge(match.p1_mode);
-                        const g2 = match.p2_glyph_name + getModeBadge(match.p2_mode);
+                        const g1 = formatGlyphSlotLabel(match.p1_glyph_name, match.p1_mode);
+                        const g2 = formatGlyphSlotLabel(match.p2_glyph_name, match.p2_mode);
                         const p1 = match.total_p1;
                         const p2 = match.total_p2;
 
@@ -1195,8 +1238,8 @@
                         const targetSlot2 = document.querySelectorAll('#content-3 .matchup-slot')[2 * i + 1 + c * 6];
 
                         if (targetSlot1 && targetSlot2) {
-                            targetSlot1.innerHTML = `<span>${g1}</span><span class="score">${p1 ?? '--'}</span>`;
-                            targetSlot2.innerHTML = `<span>${g2}</span><span class="score">${p2 ?? '--'}</span>`;
+                            targetSlot1.innerHTML = `${g1}<span class="score">${escapeHtml(p1 ?? '--')}</span>`;
+                            targetSlot2.innerHTML = `${g2}<span class="score">${escapeHtml(p2 ?? '--')}</span>`;
                             if (p1 > p2) {
                                 targetSlot1.style.borderLeft = "2px solid var(--accent-green)";
                                 targetSlot2.style.borderLeft = "2px solid #f44242";
@@ -1217,18 +1260,18 @@
                     const slots = matchCard.querySelectorAll('.matchup-slot');
                     if (slots.length < 2) return;
 
-                    const p1Name = match.p1_glyph_name + getModeBadge(match.p1_mode);
-                    const p2Name = match.p2_glyph_name + getModeBadge(match.p2_mode);
+                    const p1Label = formatGlyphSlotLabel(match.p1_glyph_name, match.p1_mode);
+                    const p2Label = formatGlyphSlotLabel(match.p2_glyph_name, match.p2_mode);
 
-                    slots[0].innerHTML = `<span>${p1Name}</span><span class="score">${match.total_p1}</span>`;
-                    if (parseInt(match.p1_win) === 1) {
+                    slots[0].innerHTML = `${p1Label}<span class="score">${escapeHtml(match.total_p1 ?? '--')}</span>`;
+                    if (parseInt(match.p1_win, 10) === 1) {
                         slots[0].classList.add('winner-highlight');
                     } else {
                         slots[0].classList.remove('winner-highlight');
                     }
 
-                    slots[1].innerHTML = `<span>${p2Name}</span><span class="score">${match.total_p2}</span>`;
-                    if (parseInt(match.p2_win) === 1) {
+                    slots[1].innerHTML = `${p2Label}<span class="score">${escapeHtml(match.total_p2 ?? '--')}</span>`;
+                    if (parseInt(match.p2_win, 10) === 1) {
                         slots[1].style.borderLeft = "2px solid var(--accent-green)";
                         slots[0].style.borderLeft = "2px solid #f44242";
                     } else {
@@ -1241,14 +1284,16 @@
                 if (grandFinal) {
                     const podium = document.getElementById('weekly-champion-podium');
                     if (podium) {
-                        const winnerName = parseInt(grandFinal.p1_win) === 1
+                        const winnerName = parseInt(grandFinal.p1_win, 10) === 1
                             ? grandFinal.p1_glyph_name
                             : grandFinal.p2_glyph_name;
-                        const winnerMode = parseInt(grandFinal.p1_win) === 1
+                        const winnerMode = parseInt(grandFinal.p1_win, 10) === 1
                             ? grandFinal.p1_mode
                             : grandFinal.p2_mode;
 
-                        podium.textContent = winnerName + getModeBadge(winnerMode);
+                        const fullWinner = (winnerName || '') + getModeBadge(winnerMode);
+                        podium.textContent = fullWinner;
+                        podium.title = fullWinner;
                     }
                 }
             }
@@ -1309,15 +1354,15 @@
                         const roundRows = (m.rounds || []).map(r => {
                             totalP1 += parseInt(r.p1_score, 10) || 0;
                             totalP2 += parseInt(r.p2_score, 10) || 0;
-                            return `<li>Round ${r.round}: ${m.p1} (${r.p1_score}) vs ${m.p2} (${r.p2_score})</li>`;
+                            return `<li>Round ${escapeHtml(r.round)}: ${escapeHtml(m.p1)} (${escapeHtml(r.p1_score)}) vs ${escapeHtml(m.p2)} (${escapeHtml(r.p2_score)})</li>`;
                         }).join('');
 
-                        const p1WithMode = m.p1 + getModeBadge(m.p1_mode);
-                        const p2WithMode = m.p2 + getModeBadge(m.p2_mode);
+                        const p1WithMode = escapeHtml((m.p1 || '') + getModeBadge(m.p1_mode));
+                        const p2WithMode = escapeHtml((m.p2 || '') + getModeBadge(m.p2_mode));
 
                         html += `
                         <div class="match-card">
-                            <strong>Match ${m.designation || '#' + m.match_id}</strong>: ${p1WithMode} <em>(${totalP1})</em> vs ${p2WithMode} <em>(${totalP2})</em>
+                            <strong>Match ${escapeHtml(m.designation || '#' + m.match_id)}</strong>: ${p1WithMode} <em>(${totalP1})</em> vs ${p2WithMode} <em>(${totalP2})</em>
                             <ul class="round-list">
                                 ${roundRows || '<li>No round specifics recorded</li>'}
                             </ul>
