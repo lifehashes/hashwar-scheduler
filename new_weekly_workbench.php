@@ -52,7 +52,7 @@ function workbenchGlyphKey(string $name): string
     return preg_replace('/\s+/', ' ', strtoupper(trim($value))) ?? strtoupper(trim($value));
 }
 
-// 2. Resolve schedule context (primary: schedule_id, fallback: legacy series_id)
+// 2. Resolve schedule context + canonical hshwr_series.id & status
 $scheduleId        = (isset($_GET['schedule_id']) && ctype_digit((string)$_GET['schedule_id'])) ? (int)$_GET['schedule_id'] : null;
 $legacySeriesParam = (isset($_GET['series_id']) && ctype_digit((string)$_GET['series_id'])) ? (int)$_GET['series_id'] : null;
 $scheduleMeta      = null;
@@ -60,20 +60,42 @@ $scheduleMeta      = null;
 try {
     if ($scheduleId !== null) {
         $metaStmt = $pdo->prepare("
-            SELECT id, season_year, entry_kind, series_code, season_block, weight_class, start_date, end_date
-            FROM `hshwr_schedule`
-            WHERE id = ?
+            SELECT
+                hs.id,
+                hs.season_year,
+                hs.entry_kind,
+                hs.series_code,
+                hs.season_block,
+                hs.weight_class,
+                hs.start_date,
+                hs.end_date,
+                s.id AS hshwr_series_id,
+                s.status AS series_status
+            FROM `hshwr_schedule` hs
+            LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
+            WHERE hs.id = ?
             LIMIT 1
         ");
         $metaStmt->execute([$scheduleId]);
         $scheduleMeta = $metaStmt->fetch(PDO::FETCH_ASSOC) ?: null;
     } elseif ($legacySeriesParam !== null) {
         $bridgeStmt = $pdo->prepare("
-            SELECT id, season_year, entry_kind, series_code, season_block, weight_class, start_date, end_date
-            FROM `hshwr_schedule`
-            WHERE entry_kind = 'SERIES'
-              AND CAST(series_code AS UNSIGNED) = ?
-            ORDER BY season_year DESC, id DESC
+            SELECT
+                hs.id,
+                hs.season_year,
+                hs.entry_kind,
+                hs.series_code,
+                hs.season_block,
+                hs.weight_class,
+                hs.start_date,
+                hs.end_date,
+                s.id AS hshwr_series_id,
+                s.status AS series_status
+            FROM `hshwr_schedule` hs
+            LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
+            WHERE hs.entry_kind = 'SERIES'
+              AND CAST(hs.series_code AS UNSIGNED) = ?
+            ORDER BY hs.season_year DESC, hs.id DESC
             LIMIT 1
         ");
         $bridgeStmt->execute([$legacySeriesParam]);
@@ -86,9 +108,16 @@ try {
     $scheduleMeta = null;
 }
 
-$seriesId = $legacySeriesParam;
+$hshwrSeriesId = !empty($scheduleMeta['hshwr_series_id']) ? (int)$scheduleMeta['hshwr_series_id'] : null;
+$seriesStatus  = strtoupper(trim((string)($scheduleMeta['series_status'] ?? '')));
+$seriesId      = $legacySeriesParam;
 if ($seriesId === null && $scheduleMeta && preg_match('/^\d+$/', (string)$scheduleMeta['series_code'])) {
     $seriesId = (int)$scheduleMeta['series_code'];
+}
+
+$isSchedulePast = false;
+if ($scheduleMeta && !empty($scheduleMeta['end_date'])) {
+    $isSchedulePast = strtotime((string)$scheduleMeta['end_date']) < strtotime(date('Y-m-d'));
 }
 
 // 3. Read eligible Conway Glyphs
@@ -122,7 +151,8 @@ try {
         if ($key === '') {
             continue;
         }
-        $careerStats[$key] = [            'series_count' => (int)$row['series_count'],
+        $careerStats[$key] = [
+            'series_count' => (int)$row['series_count'],
             'gold'         => (int)$row['gold_count'],
             'silver'       => (int)$row['silver_count'],
             'bronze'       => (int)$row['bronze_count'],
@@ -161,6 +191,130 @@ if (empty($careerStats)) {
         $careerStats = [];
     }
 }
+
+// 5. Live Phase Hydration (read-only against hshwr_series_participants)
+$phaseStandings   = ['A' => [], 'B' => [], 'C' => [], 'D' => []];
+$phaseOneAdvances = [];
+$phaseTwoWinners  = [];
+$phaseCounts      = ['1' => 0, '2' => 0, '3' => 0];
+
+if ($hshwrSeriesId !== null) {
+    try {
+        $cntStmt = $pdo->prepare("
+            SELECT phase_id, COUNT(*) AS cnt
+            FROM `hshwr_series_participants`
+            WHERE hshwr_series_id = ?
+            GROUP BY phase_id
+        ");
+        $cntStmt->execute([$hshwrSeriesId]);
+        foreach ($cntStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $phaseCounts[(string)$r['phase_id']] = (int)$r['cnt'];
+        }
+
+        $standingsStmt = $pdo->prepare("
+            SELECT
+                hsp.group_label,
+                hsp.glyph_name,
+                COALESCE(SUM(
+                    CASE
+                        WHEN UPPER(TRIM(m.p1_glyph_name)) = UPPER(TRIM(hsp.glyph_name)) THEN mr.p1_final_score
+                        WHEN UPPER(TRIM(m.p2_glyph_name)) = UPPER(TRIM(hsp.glyph_name)) THEN mr.p2_final_score
+                        ELSE 0
+                    END
+                ), 0) AS total_score
+            FROM `hshwr_series_participants` hsp
+            LEFT JOIN `matches` m
+                ON hsp.tournament_id = m.tournament_id
+               AND (
+                   UPPER(TRIM(hsp.glyph_name)) = UPPER(TRIM(m.p1_glyph_name))
+                   OR UPPER(TRIM(hsp.glyph_name)) = UPPER(TRIM(m.p2_glyph_name))
+               )
+            LEFT JOIN `match_rounds` mr ON m.id = mr.match_id
+            WHERE hsp.hshwr_series_id = ? AND hsp.phase_id = '1'
+            GROUP BY hsp.group_label, hsp.glyph_name
+            ORDER BY hsp.group_label ASC, total_score DESC, hsp.glyph_name ASC
+        ");
+        $standingsStmt->execute([$hshwrSeriesId]);
+        foreach ($standingsStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $grp = strtoupper((string)$row['group_label']);
+            if (isset($phaseStandings[$grp])) {
+                $phaseStandings[$grp][] = [
+                    'glyph_name'  => (string)$row['glyph_name'],
+                    'total_score' => (int)$row['total_score'],
+                ];
+            }
+        }
+
+        // Top 3 per group from Phase 1
+        foreach ($phaseStandings as $grp => $rows) {
+            foreach (array_slice($rows, 0, 3) as $entry) {
+                $phaseOneAdvances[] = [
+                    'glyph_name'  => $entry['glyph_name'],
+                    'group_label' => $grp,
+                    'total_score' => $entry['total_score'],
+                ];
+            }
+        }
+
+        // Phase 2 winners (4 Redemption brackets)
+        $p2Stmt = $pdo->prepare("
+            WITH MatchResults AS (
+                SELECT
+                    m.tournament_id,
+                    m.p1_glyph_name,
+                    m.p2_glyph_name,
+                    hsp.group_label,
+                    CASE WHEN mr.total_p1 > mr.total_p2 THEN 1 ELSE 0 END AS p1_win,
+                    CASE WHEN mr.total_p2 > mr.total_p1 THEN 1 ELSE 0 END AS p2_win
+                FROM `matches` m
+                INNER JOIN (
+                    SELECT DISTINCT tournament_id, group_label
+                    FROM `hshwr_series_participants`
+                    WHERE hshwr_series_id = :sid1 AND phase_id = '2'
+                ) hsp ON m.tournament_id = hsp.tournament_id
+                LEFT JOIN (
+                    SELECT
+                        match_id,
+                        SUM(p1_final_score) AS total_p1,
+                        SUM(p2_final_score) AS total_p2
+                    FROM `match_rounds`
+                    GROUP BY match_id
+                ) mr ON m.id = mr.match_id
+            ),
+            UnpivotedWins AS (
+                SELECT group_label, p1_glyph_name AS glyph_name, p1_win AS win_count FROM MatchResults
+                UNION ALL
+                SELECT group_label, p2_glyph_name AS glyph_name, p2_win AS win_count FROM MatchResults
+            ),
+            AggregatedWins AS (
+                SELECT
+                    glyph_name,
+                    group_label,
+                    SUM(win_count) AS total_wins,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY group_label
+                        ORDER BY SUM(win_count) DESC, glyph_name ASC
+                    ) AS win_rank
+                FROM UnpivotedWins
+                GROUP BY group_label, glyph_name
+            )
+            SELECT glyph_name, group_label, total_wins
+            FROM AggregatedWins
+            WHERE win_rank = 1
+            ORDER BY group_label ASC
+        ");
+        $p2Stmt->execute(['sid1' => $hshwrSeriesId]);
+        $phaseTwoWinners = $p2Stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (PDOException $e) {
+        $phaseStandings   = ['A' => [], 'B' => [], 'C' => [], 'D' => []];
+        $phaseOneAdvances = [];
+        $phaseTwoWinners  = [];
+    }
+}
+
+$isSeriesLocked = $isSchedulePast
+    || in_array($seriesStatus, ['COMPLETED', 'LOCKED', 'ARCHIVED'], true)
+    || ($phaseCounts['3'] >= 16);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -179,7 +333,7 @@ if (empty($careerStats)) {
         <span class="stat-line-title">
             BUREAU OF ENTROPY // OPERATOR: <?php echo $currentOperator; ?>
             <?php if ($scheduleMeta): ?>
-                [SCHED #<?php echo (int)$scheduleMeta['id']; ?> // <?php echo htmlspecialchars((string)$scheduleMeta['season_year']); ?> // <?php echo htmlspecialchars((string)$scheduleMeta['series_code']); ?>]
+                [SCHED #<?php echo (int)$scheduleMeta['id']; ?><?php if ($hshwrSeriesId): ?> // SERIES #<?php echo $hshwrSeriesId; ?><?php endif; ?> // <?php echo htmlspecialchars((string)$scheduleMeta['season_year']); ?> // <?php echo htmlspecialchars((string)$scheduleMeta['series_code']); ?><?php if ($isSeriesLocked): ?> // LOCKED<?php endif; ?>]
             <?php elseif ($seriesId !== null): ?>
                 [LEGACY SERIES #<?php echo (int)$seriesId; ?>]
             <?php endif; ?>
@@ -192,7 +346,7 @@ if (empty($careerStats)) {
             <div class="workbench-header">
                 <h1 class="workbench-title">Weekly Series Workbench</h1>
                 <p class="workbench-subtitle">
-                    Scaffold mode: UI &amp; read-only career state active; mutation endpoints staged for Phase 2.
+                    Step 3 active: CSRF-hardened transactional draw, Phase 2 commit &amp; finale endpoints wired to hshwr_series.
                 </p>
             </div>
 
@@ -215,19 +369,31 @@ if (empty($careerStats)) {
                                 <path d="M 21 28 L 21 45 M 50 28 L 50 45 M 79 28 L 79 45" stroke="#444" stroke-width="1" fill="none"/>
                             </svg>
                         </div>
-                        <p class="protocol-copy">32 Glyphs drawn and mapped dynamically into 4 competitive arrays.</p>
+                        <p class="protocol-copy">
+                            <?php if ($phaseCounts['1'] >= 32): ?>
+                                Draw committed (<?php echo $phaseCounts['1']; ?> entries in Phase 1).
+                            <?php elseif ($phaseCounts['1'] > 0): ?>
+                                Partial draw detected (<?php echo $phaseCounts['1']; ?> / 32 entries).
+                            <?php else: ?>
+                                Awaiting draw: harvest a NIST pulse to assign 32 Glyphs into 4 groups.
+                            <?php endif; ?>
+                        </p>
                     </div>
-                    <button id="rnd-draw-btn" class="status-badge-hz pending" onclick="stubAction('executeRndDraw')">RND DRAW</button>
+                    <button id="rnd-draw-btn" class="status-badge-hz <?php echo $phaseCounts['1'] >= 32 ? 'active' : 'pending'; ?>" onclick="executeRndDraw()">
+                        <?php echo $phaseCounts['1'] >= 32 ? 'DRAWN' : 'RND DRAW'; ?>
+                    </button>
                 </div>
 
                 <?php
-                $rrDays = [                    'MONDAY'    => ['GROUP A', '8RR', 'A'],
+                $rrDays = [
+                    'MONDAY'    => ['GROUP A', '8RR', 'A'],
                     'TUESDAY'   => ['GROUP B', '8RR', 'B'],
                     'WEDNESDAY' => ['GROUP C', '8RR', 'C'],
                     'THURSDAY'  => ['GROUP D', '8RR', 'D'],
                 ];
                 foreach ($rrDays as $dayName => $info):
                     $groupLetter = $info[2];
+                    $rows        = $phaseStandings[$groupLetter] ?? [];
                 ?>
                 <div class="day-protocol-block-hz">
                     <div class="day-identity-hz">
@@ -249,18 +415,21 @@ if (empty($careerStats)) {
                         <table class="micro-scoreboard">
                             <thead><tr><th>GLYPH</th><th class="score-right">PTS</th></tr></thead>
                             <tbody>
-                                <tr class="row-advance"><td>01. ALPHA</td><td class="score-right">--</td></tr>
-                                <tr class="row-advance"><td>02. BETA</td><td class="score-right">--</td></tr>
-                                <tr class="row-advance"><td>03. GAMMA</td><td class="score-right">--</td></tr>
-                                <tr class="row-redemption"><td>04. DELTA</td><td class="score-right">--</td></tr>
-                                <tr class="row-redemption"><td>05. EPSILON</td><td class="score-right">--</td></tr>
-                                <tr class="row-redemption"><td>06. ZETA</td><td class="score-right">--</td></tr>
-                                <tr class="row-redemption"><td>07. ETA</td><td class="score-right">--</td></tr>
-                                <tr class="row-pruned"><td>08. OMEGA</td><td class="score-right">--</td></tr>
+                                <?php for ($i = 0; $i < 8; $i++):
+                                    $rankClass = $i < 3 ? 'row-advance' : ($i < 7 ? 'row-redemption' : 'row-pruned');
+                                    $entry     = $rows[$i] ?? null;
+                                    $label     = $entry ? sprintf('%02d. %s', $i + 1, $entry['glyph_name']) : sprintf('%02d. --', $i + 1);
+                                    $pts       = $entry ? (string)$entry['total_score'] : '--';
+                                ?>
+                                <tr class="<?php echo $rankClass; ?>">
+                                    <td title="<?php echo htmlspecialchars($label, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($label, ENT_QUOTES, 'UTF-8'); ?></td>
+                                    <td class="score-right"><?php echo htmlspecialchars($pts, ENT_QUOTES, 'UTF-8'); ?></td>
+                                </tr>
+                                <?php endfor; ?>
                             </tbody>
                         </table>
                     </div>
-                    <button class="status-badge-hz" onclick="stubAction('openEngine:P1:<?php echo $groupLetter; ?>')">GROUP <?php echo $groupLetter; ?></button>
+                    <button class="status-badge-hz engine-launch-btn" data-phase="1" onclick="openEngine(1, '<?php echo $groupLetter; ?>')">GROUP <?php echo $groupLetter; ?></button>
                 </div>
                 <?php endforeach; ?>
 
@@ -286,18 +455,18 @@ if (empty($careerStats)) {
                             </svg>
                         </div>
                         <p class="protocol-copy">
-                            Commit Phase 2 qualifiers, run 4 Redemption brackets, then compile the 16-Glyph finale draw.
+                            Phase 2 entries: <?php echo $phaseCounts['2']; ?> · Phase 3 finalists: <?php echo $phaseCounts['3']; ?>.
                         </p>
                     </div>
                     <div class="button-group-container">
                         <div class="button-row-grid">
-                            <button class="status-badge-hz btn-compact" onclick="stubAction('openEngine:P2:A')">GRP A</button>
-                            <button class="status-badge-hz btn-compact" onclick="stubAction('openEngine:P2:B')">GRP B</button>
-                            <button class="status-badge-hz btn-compact" onclick="stubAction('openEngine:P2:C')">GRP C</button>
-                            <button class="status-badge-hz btn-compact" onclick="stubAction('openEngine:P2:D')">GRP D</button>
+                            <button class="status-badge-hz btn-compact engine-launch-btn" data-phase="2" onclick="openEngine(2, 'A')">GRP A</button>
+                            <button class="status-badge-hz btn-compact engine-launch-btn" data-phase="2" onclick="openEngine(2, 'B')">GRP B</button>
+                            <button class="status-badge-hz btn-compact engine-launch-btn" data-phase="2" onclick="openEngine(2, 'C')">GRP C</button>
+                            <button class="status-badge-hz btn-compact engine-launch-btn" data-phase="2" onclick="openEngine(2, 'D')">GRP D</button>
                         </div>
-                        <button class="status-badge-hz btn-full" onclick="stubAction('commitPhase2')">COMMIT PHASE 2</button>
-                        <button class="status-badge-hz btn-full" onclick="stubAction('compileFinalDraw')">FINAL DRAW</button>
+                        <button id="commit-phase2-btn" class="status-badge-hz btn-full" onclick="commitPhase2()">COMMIT PHASE 2</button>
+                        <button id="final-draw-btn" class="status-badge-hz btn-full" onclick="compileFinalDraw()">FINAL DRAW</button>
                     </div>
                 </div>
 
@@ -337,7 +506,7 @@ if (empty($careerStats)) {
                             16-variant converging knockout matrix for the Weekly Series Champion.
                         </p>
                     </div>
-                    <button class="status-badge-hz" onclick="stubAction('openEngine:P3:F')">GRAND FINALE</button>
+                    <button class="status-badge-hz engine-launch-btn" data-phase="3" onclick="openEngine(3, 'F')">GRAND FINALE</button>
                 </div>
             </div>
 
@@ -412,7 +581,7 @@ if (empty($careerStats)) {
             <div class="seed-display-box" id="raw-pulse-box">AWAITING QUANTUM HARVEST</div>
             <h3 class="control-label">Compressed Engine Seed (FNV-1a 32-bit):</h3>
             <div class="seed-display-box seed-display-value" id="coerced-seed-box">0000000000</div>
-            <button class="action-button" id="prune-timeline-btn" onclick="stubAction('harvestNistPulse')">Retrieve NIST Pulse</button>
+            <button class="action-button" id="prune-timeline-btn">Retrieve NIST Pulse</button>
 
             <div class="control-section">
                 <h3 class="control-section-title">[ LAYER 01 ] GLYPH ELIGIBILITY FILTERS</h3>
@@ -435,8 +604,16 @@ if (empty($careerStats)) {
 
             <div class="control-section">
                 <h3 class="control-section-title">[ LAYER 02 ] SCORE (RE-)CALCULATION</h3>
-                <button class="action-button" id="trigger-recalc-btn" onclick="stubAction('recalcScores')">TRIGGER SCORE RE-CALC</button>
+                <button class="action-button" id="trigger-recalc-btn" onclick="triggerScoreRecalc()">TRIGGER SCORE RE-CALC</button>
                 <div id="recalc-status" class="recalc-status"></div>
+            </div>
+
+            <div class="control-section">
+                <h3 class="control-section-title">[ LAYER 03 ] SAFETY LOCK</h3>
+                <label class="unlock-override-row" for="unlock-override-toggle">
+                    <input type="checkbox" id="unlock-override-toggle" onchange="checkButtonReadiness()">
+                    <span>UNLOCK_OVERRIDE (allow engine launch on locked/past series)</span>
+                </label>
             </div>
         </div>
     </div>
@@ -512,11 +689,29 @@ if (empty($careerStats)) {
 
 <script>
     const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
+    const WORKBENCH_CTX = <?php echo json_encode([
+        'schedule_id'       => $scheduleId,
+        'hshwr_series_id'   => $hshwrSeriesId,
+        'legacy_series_id'  => $seriesId,
+        'series_status'     => $seriesStatus,
+        'is_schedule_past'  => $isSchedulePast,
+        'is_series_locked'  => $isSeriesLocked,
+        'phase_counts'      => $phaseCounts,
+        'phase1_advances'   => $phaseOneAdvances,
+        'phase2_winners'    => $phaseTwoWinners,
+    ], JSON_UNESCAPED_SLASHES); ?>;
 
     document.addEventListener('DOMContentLoaded', () => {
         renderGlyphPreviews();
         updateClock();
         setInterval(updateClock, 1000);
+
+        const harvestBtn = document.getElementById('prune-timeline-btn');
+        if (harvestBtn) {
+            harvestBtn.addEventListener('click', harvestNistPulse);
+        }
+
+        checkButtonReadiness();
     });
 
     function updateClock() {
@@ -566,15 +761,415 @@ if (empty($careerStats)) {
 
         const header = document.querySelector('.roster-container')?.previousElementSibling;
         if (header) header.innerText = `Conway Glyphs (${activeCount})`;
+
+        checkButtonReadiness();
     }
 
-    function stubAction(name) {
-        const status = document.getElementById('recalc-status');
-        if (status) {
-            status.style.color = '#f4d042';
-            status.innerText = `STUBBED: ${name} (mutations disabled in scaffold)`;
+    function isUnlockOverrideActive() {
+        return Boolean(document.getElementById('unlock-override-toggle')?.checked);
+    }
+
+    function checkButtonReadiness() {
+        const status = document.getElementById('tva-status')?.innerText.trim();
+        const eligibleCount = document.querySelectorAll('.glyph-matrix-card:not(.offline)').length;
+        const p1Count = Number(WORKBENCH_CTX.phase_counts?.['1'] || 0);
+        const p2Count = Number(WORKBENCH_CTX.phase_counts?.['2'] || 0);
+        const p3Count = Number(WORKBENCH_CTX.phase_counts?.['3'] || 0);
+        const isLocked = Boolean(WORKBENCH_CTX.is_series_locked);
+        const override = isUnlockOverrideActive();
+
+        // Sunday RND DRAW
+        const drawBtn = document.getElementById('rnd-draw-btn');
+        if (drawBtn) {
+            const drawReady = !isLocked && p1Count < 32 && status === 'LOCKED' && eligibleCount >= 32;
+            drawBtn.disabled = !drawReady;
         }
-        console.info('[workbench-scaffold]', name, { hasCsrf: Boolean(CSRF_TOKEN) });
+
+        // Friday COMMIT PHASE 2
+        const commitP2Btn = document.getElementById('commit-phase2-btn');
+        if (commitP2Btn) {
+            const p2Ready = !isLocked && p1Count >= 32 && p2Count < 16;
+            commitP2Btn.disabled = !p2Ready;
+        }
+
+        // Friday FINAL DRAW
+        const finalDrawBtn = document.getElementById('final-draw-btn');
+        if (finalDrawBtn) {
+            const finalReady = !isLocked && p1Count >= 32 && p2Count >= 16 && p3Count < 16 && status === 'LOCKED';
+            finalDrawBtn.disabled = !finalReady;
+        }
+
+        // Conflict engine launch buttons (locked on completed/past schedules unless override is toggled)
+        document.querySelectorAll('.engine-launch-btn').forEach(btn => {
+            const blocked = isLocked && !override;
+            btn.classList.toggle('is-locked-engine', blocked);
+            btn.title = blocked
+                ? 'Locked: enable UNLOCK_OVERRIDE to launch engine for a past or completed series'
+                : 'Open Adversarial Conway Conflict Engine';
+        });
+    }
+
+    function clampSignedInt32(unsignedVal) {
+        const n = Number(unsignedVal) >>> 0;
+        return n > 2147483647 ? n - 4294967296 : n;
+    }
+
+    function harvestNistPulse() {
+        const btn = document.getElementById('prune-timeline-btn');
+        const pulseBox = document.getElementById('raw-pulse-box');
+        const seedBox = document.getElementById('coerced-seed-box');
+        const statusBadge = document.getElementById('tva-status');
+        const pulseIdEl = document.getElementById('pulseID');
+
+        btn.disabled = true;
+        btn.innerText = 'Harvesting Pulse...';
+        statusBadge.innerText = 'HARVESTING';
+        statusBadge.style.background = 'rgba(244, 208, 66, 0.2)';
+        statusBadge.style.color = '#f4d042';
+
+        const nowMs = Date.now();
+        fetch(`https://beacon.nist.gov/beacon/2.0/pulse/time/previous/${nowMs}`)
+            .then(res => {
+                if (!res.ok) throw new Error('NIST beacon HTTP ' + res.status);
+                return res.json();
+            })
+            .then(data => {
+                const rawHex = String(data?.pulse?.outputValue || '');
+                const pulseIndex = data?.pulse?.pulseIndex ?? '';
+                if (!rawHex) throw new Error('Missing pulse outputValue');
+
+                const engineSeed = clampSignedInt32(fnv1a32(rawHex));
+                updatePulseUI(rawHex, pulseBox);
+                updateSeedUI(engineSeed, btn, seedBox);
+
+                if (pulseIdEl) pulseIdEl.innerText = `(ID ${pulseIndex}):`;
+                statusBadge.innerText = 'LOCKED';
+                statusBadge.style.background = 'rgba(66, 244, 133, 0.2)';
+                statusBadge.style.color = 'var(--accent-green)';
+            })
+            .catch(err => {
+                console.warn('[nist-fallback]', err);
+                const fallbackHex = 'A576F821B000CD91BFA3C672B10906BC';
+                const engineSeed = clampSignedInt32(fnv1a32(fallbackHex));
+
+                pulseBox.innerText = fallbackHex + ' [LOCAL TIMELINE FALLBACK]';
+                seedBox.innerText = String(engineSeed);
+                statusBadge.innerText = 'PRUNED FALLBACK';
+                statusBadge.style.background = 'rgba(244, 66, 66, 0.2)';
+                statusBadge.style.color = '#f44242';
+            })
+            .finally(() => {
+                btn.disabled = false;
+                btn.innerText = 'Retrieve NIST Pulse';
+                checkButtonReadiness();
+            });
+    }
+
+    function updatePulseUI(rawHex, pulseBox) {
+        const duration = 1200;
+        const frameMs = 30;
+        const totalFrames = Math.max(1, Math.floor(duration / frameMs));
+        let frame = 0;
+
+        if (pulseBox._animTimer) clearInterval(pulseBox._animTimer);
+        pulseBox._animTimer = setInterval(() => {
+            const revealCount = Math.floor((frame / totalFrames) * rawHex.length);
+            let out = rawHex.slice(0, revealCount);
+            for (let i = revealCount; i < rawHex.length; i++) {
+                out += '0123456789ABCDEF'[Math.floor(Math.random() * 16)];
+            }
+            pulseBox.innerText = out;
+            frame++;
+            if (frame > totalFrames) {
+                clearInterval(pulseBox._animTimer);
+                pulseBox.innerText = rawHex;
+            }
+        }, frameMs);
+    }
+
+    function updateSeedUI(engineSeed, btn, seedBox) {
+        const target = String(engineSeed);
+        const duration = 900;
+        const frameMs = 40;
+        const totalFrames = Math.max(1, Math.floor(duration / frameMs));
+        let frame = 0;
+
+        if (btn._seedTimer) clearInterval(btn._seedTimer);
+        btn._seedTimer = setInterval(() => {
+            const revealCount = Math.floor((frame / totalFrames) * target.length);
+            let out = '';
+            for (let i = 0; i < target.length; i++) {
+                if (target[i] === '-' || i < revealCount) {
+                    out += target[i];
+                } else {
+                    out += String(Math.floor(Math.random() * 10));
+                }
+            }
+            seedBox.innerText = out;
+            frame++;
+            if (frame > totalFrames) {
+                clearInterval(btn._seedTimer);
+                seedBox.innerText = target;
+            }
+        }, frameMs);
+    }
+
+    function openEngine(phase, group) {
+        const override = isUnlockOverrideActive();
+        if (WORKBENCH_CTX.is_series_locked && !override) {
+            const status = document.getElementById('recalc-status');
+            if (status) {
+                status.style.color = '#f4d042';
+                status.innerText = 'BLOCKED: Series is locked/past. Enable UNLOCK_OVERRIDE to inspect.';
+            }
+            return;
+        }
+
+        const url = new URL('http://lifehashes.net/adversarial-conway-dev/index.php');
+        if (WORKBENCH_CTX.schedule_id) {
+            url.searchParams.set('schedule_id', WORKBENCH_CTX.schedule_id);
+        }
+        if (WORKBENCH_CTX.hshwr_series_id) {
+            url.searchParams.set('hshwr_series_id', WORKBENCH_CTX.hshwr_series_id);
+        }
+        if (WORKBENCH_CTX.legacy_series_id) {
+            url.searchParams.set('series_id', WORKBENCH_CTX.legacy_series_id);
+        }
+        if (phase !== undefined && phase !== null) {
+            url.searchParams.set('phase', phase);
+        }
+        if (group !== undefined && group !== null) {
+            url.searchParams.set('group', group);
+        }
+        if (override && WORKBENCH_CTX.is_series_locked) {
+            url.searchParams.set('force', '1');
+        }
+        window.open(url.toString(), '_blank');
+    }
+
+    function seededRandom(seed) {
+        let s = Math.abs(parseInt(seed, 10) || 1) % 2147483647;
+        if (s <= 0) s = 1;
+        return function () {
+            s = (s * 16807) % 2147483647;
+            return (s - 1) / 2147483646;
+        };
+    }
+
+    async function postWorkbenchJson(endpoint, payload) {
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': CSRF_TOKEN,
+            },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status !== 'success') {
+            throw new Error(data.message || `HTTP ${res.status}`);
+        }
+        return data;
+    }
+
+    async function executeRndDraw() {
+        const status = document.getElementById('tva-status')?.innerText.trim();
+        const engineSeed = Math.abs(parseInt(document.getElementById('coerced-seed-box')?.innerText || '0', 10) || 0);
+        const eligible = Array.from(document.querySelectorAll('.glyph-matrix-card:not(.offline)'));
+        const statusEl = document.getElementById('recalc-status');
+
+        if (!WORKBENCH_CTX.schedule_id || WORKBENCH_CTX.is_series_locked || status !== 'LOCKED' || eligible.length < 32) {
+            return;
+        }
+
+        const rng = seededRandom(engineSeed);
+        const byOwner = {};
+        eligible.forEach(card => {
+            const owner = card.getAttribute('data-owner') || 'SYSTEM';
+            (byOwner[owner] ||= []).push(card);
+        });
+
+        const selected = [];
+        const counts = {};
+        const rest = [];
+
+        Object.keys(byOwner).forEach(owner => {
+            const pool = byOwner[owner];
+            const idx = Math.floor(rng() * pool.length);
+            selected.push(pool[idx]);
+            counts[owner] = 1;
+            pool.forEach((g, i) => { if (i !== idx) rest.push(g); });
+        });
+
+        for (let i = rest.length - 1; i > 0; i--) {
+            const j = Math.floor(rng() * (i + 1));
+            [rest[i], rest[j]] = [rest[j], rest[i]];
+        }
+        for (const g of rest) {
+            if (selected.length === 32) break;
+            const owner = g.getAttribute('data-owner') || 'SYSTEM';
+            counts[owner] = counts[owner] || 0;
+            if (counts[owner] < 4) {
+                selected.push(g);
+                counts[owner]++;
+            }
+        }
+        if (selected.length < 32) {
+            alert(`Could only draw ${selected.length}/32 Glyphs under fairness/cap rules.`);
+            return;
+        }
+
+        for (let i = selected.length - 1; i > 0; i--) {
+            const j = Math.floor(rng() * (i + 1));
+            [selected[i], selected[j]] = [selected[j], selected[i]];
+        }
+
+        const labels = ['A', 'B', 'C', 'D'];
+        const participants = [];
+        labels.forEach((label, idx) => {
+            selected.slice(idx * 8, (idx + 1) * 8).forEach(card => {
+                participants.push({ name: card.dataset.name, group: label, phase: 1 });
+            });
+        });
+
+        const btn = document.getElementById('rnd-draw-btn');
+        if (btn) btn.disabled = true;
+
+        try {
+            const result = await postWorkbenchJson('php/save-draw.php', {
+                schedule_id: WORKBENCH_CTX.schedule_id,
+                participants,
+            });
+            WORKBENCH_CTX.hshwr_series_id = result.hshwr_series_id;
+            WORKBENCH_CTX.phase_counts['1'] = 32;
+            checkButtonReadiness();
+
+            const dayKeys = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY'];
+            document.getElementById('draw-modal').style.display = 'block';
+            dayKeys.forEach((day, idx) => {
+                const col = document.getElementById(`col-${day}`);
+                col.querySelectorAll('.glyph-matrix-card').forEach(n => n.remove());
+                selected.slice(idx * 8, (idx + 1) * 8).forEach(card => col.appendChild(card.cloneNode(true)));
+            });
+            document.getElementById('first-draw-title').innerText = `DRAW COMMITTED (SERIES #${result.hshwr_series_id})`;
+            if (statusEl) {
+                statusEl.style.color = 'var(--accent-green)';
+                statusEl.innerText = `DRAW COMMITTED (${result.inserted_rows} ROWS)`;
+            }
+        } catch (err) {
+            if (statusEl) { statusEl.style.color = '#ef4444'; statusEl.innerText = 'DRAW ERR: ' + err.message; }
+            checkButtonReadiness();
+        }
+    }
+
+    async function commitPhase2() {
+        const statusEl = document.getElementById('recalc-status');
+        const btn = document.getElementById('commit-phase2-btn');
+        if (btn) btn.disabled = true;
+
+        try {
+            const result = await postWorkbenchJson('php/commit_phase2.php', {
+                schedule_id: WORKBENCH_CTX.schedule_id,
+            });
+            WORKBENCH_CTX.phase_counts['2'] = 16;
+            checkButtonReadiness();
+            if (statusEl) {
+                statusEl.style.color = 'var(--accent-green)';
+                statusEl.innerText = `PHASE 2 COMMITTED (${result.inserted_rows} ROWS)`;
+            }
+        } catch (err) {
+            if (statusEl) { statusEl.style.color = '#ef4444'; statusEl.innerText = 'P2 ERR: ' + err.message; }
+            checkButtonReadiness();
+        }
+    }
+
+    async function compileFinalDraw() {
+        const statusEl = document.getElementById('recalc-status');
+        const engineSeed = Math.abs(parseInt(document.getElementById('coerced-seed-box')?.innerText || '0', 10) || 0);
+        const allowed = new Set([
+            ...(WORKBENCH_CTX.phase1_advances || []).map(x => String(x.glyph_name).toUpperCase()),
+            ...(WORKBENCH_CTX.phase2_winners || []).map(x => String(x.glyph_name).toUpperCase()),
+        ]);
+
+        const finalists = Array.from(document.querySelectorAll('.glyph-matrix-card'))
+            .filter(card => allowed.has(String(card.dataset.name || '').toUpperCase()));
+
+        if (finalists.length !== 16) {
+            if (statusEl) { statusEl.style.color = '#ef4444'; statusEl.innerText = `FINAL ERR: expected 16 qualifiers, got ${finalists.length}`; }
+            return;
+        }
+
+        const rng = seededRandom(engineSeed);
+        for (let i = finalists.length - 1; i > 0; i--) {
+            const j = Math.floor(rng() * (i + 1));
+            [finalists[i], finalists[j]] = [finalists[j], finalists[i]];
+        }
+
+        const participants = finalists.map(card => ({ name: card.dataset.name.toUpperCase(), group: 'final', phase: 3 }));
+        const btn = document.getElementById('final-draw-btn');
+        if (btn) btn.disabled = true;
+
+        try {
+            const result = await postWorkbenchJson('php/save-next-stage.php', {
+                schedule_id: WORKBENCH_CTX.schedule_id,
+                participants,
+            });
+            WORKBENCH_CTX.phase_counts['3'] = 16;
+            checkButtonReadiness();
+
+            const modal = document.getElementById('tournament-modal');
+            modal.style.display = 'block';
+            for (let i = 1; i <= 16; i++) {
+                const col = document.getElementById(`tourney-glyph-${i}`);
+                col.innerHTML = '';
+                col.appendChild(finalists[i - 1].cloneNode(true));
+            }
+            document.getElementById('final-draw-title').innerText = `FINAL DRAW COMMITTED (SERIES #${result.hshwr_series_id})`;
+            if (statusEl) {
+                statusEl.style.color = 'var(--accent-green)';
+                statusEl.innerText = `FINAL DRAW COMMITTED (${result.inserted_rows} ROWS)`;
+            }
+        } catch (err) {
+            if (statusEl) { statusEl.style.color = '#ef4444'; statusEl.innerText = 'FINAL ERR: ' + err.message; }
+            checkButtonReadiness();
+        }
+    }
+
+    async function triggerScoreRecalc() {
+        const btn = document.getElementById('trigger-recalc-btn');
+        const statusEl = document.getElementById('recalc-status');
+        if (!btn || !statusEl) return;
+
+        btn.disabled = true;
+        btn.innerText = 'RE-CALCULATING...';
+        statusEl.style.color = '#f4d042';
+        statusEl.innerText = 'COMPUTING MATRIX SCORES...';
+
+        try {
+            const res = await fetch('api/recalc-scores.php', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': CSRF_TOKEN,
+                },
+                body: JSON.stringify({
+                    schedule_id: WORKBENCH_CTX.schedule_id,
+                    hshwr_series_id: WORKBENCH_CTX.hshwr_series_id,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.success) {
+                throw new Error(data.error || data.message || `HTTP ${res.status}`);
+            }
+            statusEl.style.color = 'var(--accent-green)';
+            statusEl.innerText = 'RE-CALCULATION COMPLETE';
+        } catch (err) {
+            statusEl.style.color = '#ef4444';
+            statusEl.innerText = 'ERR: ' + err.message;
+        } finally {
+            btn.disabled = false;
+            btn.innerText = 'TRIGGER SCORE RE-CALC';
+        }
     }
 </script>
 </body>

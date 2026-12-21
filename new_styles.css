@@ -186,8 +186,10 @@ body {
     color: #aaa;
 }
 
+/* Fixed-layout scoreboard to prevent long glyph names from colliding with PTS */
 .micro-scoreboard {
     width: 100%;
+    table-layout: fixed;
     border-collapse: collapse;
     font-size: 0.6rem;
     color: #aaa;
@@ -201,8 +203,22 @@ body {
     padding-bottom: 2px;
 }
 
+.micro-scoreboard th.score-right,
+.micro-scoreboard td.score-right {
+    width: 38px;
+    text-align: right;
+    white-space: nowrap;
+}
+
 .micro-scoreboard td {
     padding: 3px 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.micro-scoreboard td:first-child {
+    padding-right: 4px;
 }
 
 .score-right {
@@ -244,11 +260,29 @@ body {
     border-color: rgba(244, 208, 66, 0.4);
 }
 
-.status-badge-hz:hover {
+.status-badge-hz.active {
+    background: var(--accent-green);
+    color: #000;
+    border-color: var(--accent-green);
+    box-shadow: 0 0 8px var(--accent-green);
+}
+
+.status-badge-hz:hover:not(:disabled) {
     background: var(--accent-green);
     color: #000;
     border-color: var(--accent-green);
     box-shadow: 0 0 10px var(--accent-green);
+}
+
+.status-badge-hz:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+    box-shadow: none;
+}
+
+.status-badge-hz.is-locked-engine {
+    border-style: dashed;
+    color: #777;
 }
 
 .button-group-container {
@@ -275,6 +309,26 @@ body {
 .btn-full {
     margin-top: 0;
     padding: 7px 4px;
+}
+
+/* Unlock override toggle for past/completed schedules */
+.unlock-override-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.68rem;
+    color: #f4d042;
+    margin-top: 10px;
+    padding: 8px 10px;
+    border: 1px dashed rgba(244, 208, 66, 0.35);
+    background: rgba(244, 208, 66, 0.05);
+    cursor: pointer;
+    user-select: none;
+}
+
+.unlock-override-row input {
+    accent-color: #f4d042;
+    cursor: pointer;
 }
 
 /* Roster Section (3-Column Layout for Readability) */

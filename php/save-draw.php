@@ -1,43 +1,165 @@
 <?php
+ini_set('session.cookie_httponly', 1);
+ini_set('session.cookie_samesite', 'Strict');
+if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
+    ini_set('session.cookie_secure', 1);
+}
+session_start();
+
+header('Content-Type: application/json; charset=utf-8');
 include_once __DIR__ . '/../../../priv/db_conf_laniakea.php';
 
-// Decode the JSON data sent from the frontend
-$data = json_decode(file_get_contents('php://input'), true);
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+    exit;
+}
 
-if (!$data || !isset($data['participants'])) {
+$allowedOperators = ['hash0'];
+if (!isset($_SESSION['user_id']) || !in_array($_SESSION['username'] ?? '', $allowedOperators, true)) {
+    http_response_code(403);
+    echo json_encode(['status' => 'error', 'message' => 'Unauthorized operator']);
+    exit;
+}
+
+$csrfHeader = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
+if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $csrfHeader)) {
+    http_response_code(403);
+    echo json_encode(['status' => 'error', 'message' => 'Invalid CSRF token']);
+    exit;
+}
+
+function normalizeGlyphKey(string $name): string
+{
+    $value = trim($name);
+    if ($value === '') {
+        return '';
+    }
+    $value = function_exists('mb_strtoupper') ? mb_strtoupper($value, 'UTF-8') : strtoupper($value);
+    $value = preg_replace('/\s+/u', ' ', $value) ?? $value;
+    if (class_exists('Normalizer')) {
+        $decomposed = Normalizer::normalize($value, Normalizer::FORM_D);
+        if ($decomposed !== false) {
+            $value = preg_replace('/\p{Mn}+/u', '', $decomposed) ?? $value;
+        }
+    }
+    $translit = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $value);
+    if (is_string($translit) && $translit !== '') {
+        $value = $translit;
+    }
+    return preg_replace('/\s+/', ' ', strtoupper(trim($value))) ?? strtoupper(trim($value));
+}
+
+$data = json_decode(file_get_contents('php://input'), true);
+$scheduleId = (isset($data['schedule_id']) && is_numeric($data['schedule_id'])) ? (int)$data['schedule_id'] : 0;
+$participants = $data['participants'] ?? null;
+
+if ($scheduleId <= 0 || !is_array($participants) || count($participants) !== 32) {
     http_response_code(400);
-    echo json_encode(['status' => 'error', 'message' => 'Invalid data']);
+    echo json_encode(['status' => 'error', 'message' => 'Requires valid schedule_id and exactly 32 participants']);
     exit;
 }
 
 try {
     $pdo->beginTransaction();
 
-    // 1. Insert new entry into 'series'
-    $stmt = $pdo->prepare("INSERT INTO series (designation, type) VALUES (?, ?)");
-    $stmt->execute(['Weekly Series ' . date('Y-m-d'), 'WEEKLY']);
-    $seriesId = $pdo->lastInsertId();
+    $schedStmt = $pdo->prepare("
+        SELECT hs.id, hs.series_code, hs.start_date, s.id AS hshwr_series_id, s.status
+        FROM `hshwr_schedule` hs
+        LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
+        WHERE hs.id = ?
+        FOR UPDATE
+    ");
+    $schedStmt->execute([$scheduleId]);
+    $sched = $schedStmt->fetch(PDO::FETCH_ASSOC);
 
-    // 2. Map glyphs to 'series_participants'
-    $stmt = $pdo->prepare("INSERT INTO series_participants 
-        (series_id, tournament_id, glyph_name, group_label, phase_id, status) 
-        VALUES (?, ?, ?, ?, ?, ?)");
+    if (!$sched) {
+        $pdo->rollBack();
+        http_response_code(404);
+        echo json_encode(['status' => 'error', 'message' => 'Schedule slot not found']);
+        exit;
+    }
 
-    foreach ($data['participants'] as $p) {
-        $stmt->execute([
-            $seriesId, 
-            0,               // this is the 'dummy' tournament entry - it will be updated later by the hashwar engine
-            $p['name'],      // glyph_name
-            $p['group'],     // group_label (A-D)
-            $p['phase'],     // phase_id
-            'active'         // status
-        ]);
+    if (in_array(strtoupper((string)($sched['status'] ?? '')), ['COMPLETED', 'LOCKED', 'ARCHIVED'], true)) {
+        $pdo->rollBack();
+        http_response_code(409);
+        echo json_encode(['status' => 'error', 'message' => 'Series is locked; draw rejected']);
+        exit;
+    }
+
+    $hshwrSeriesId = $sched['hshwr_series_id'] !== null ? (int)$sched['hshwr_series_id'] : null;
+    if ($hshwrSeriesId === null) {
+        $insSeries = $pdo->prepare("
+            INSERT INTO `hshwr_series` (schedule_id, designation, status)
+            VALUES (?, ?, 'ACTIVE')
+        ");
+        $designation = 'Weekly Series ' . ($sched['start_date'] ?: date('Y-m-d'));
+        $insSeries->execute([$scheduleId, $designation]);
+        $hshwrSeriesId = (int)$pdo->lastInsertId();
+    }
+
+    $checkStmt = $pdo->prepare("
+        SELECT COUNT(*) FROM `hshwr_series_participants`
+        WHERE hshwr_series_id = ? AND phase_id = '1'
+    ");
+    $checkStmt->execute([$hshwrSeriesId]);
+    if ((int)$checkStmt->fetchColumn() > 0) {
+        $pdo->rollBack();
+        http_response_code(409);
+        echo json_encode(['status' => 'error', 'message' => 'Phase 1 draw already exists for this series']);
+        exit;
+    }
+
+    $seenKeys = [];
+    $groupCounts = ['A' => 0, 'B' => 0, 'C' => 0, 'D' => 0];
+    $cleanRows = [];
+
+    foreach ($participants as $p) {
+        $name  = trim((string)($p['name'] ?? ''));
+        $group = strtoupper(trim((string)($p['group'] ?? '')));
+        $key   = normalizeGlyphKey($name);
+
+        if ($name === '' || $key === '' || !isset($groupCounts[$group]) || isset($seenKeys[$key])) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'Invalid or duplicate glyph in Phase 1 draw']);
+            exit;
+        }
+        $seenKeys[$key] = true;
+        $groupCounts[$group]++;
+        $cleanRows[] = [$name, $key, $group];
+    }
+
+    foreach ($groupCounts as $g => $cnt) {
+        if ($cnt !== 8) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => "Group {$g} must have 8 glyphs (got {$cnt})"]);
+            exit;
+        }
+    }
+
+    $insPart = $pdo->prepare("
+        INSERT INTO `hshwr_series_participants`
+            (hshwr_series_id, schedule_id, tournament_id, glyph_name, glyph_key, group_label, phase_id, status)
+        VALUES
+            (?, ?, 0, ?, ?, ?, '1', 'active')
+    ");
+    foreach ($cleanRows as [$name, $key, $group]) {
+        $insPart->execute([$hshwrSeriesId, $scheduleId, $name, $key, $group]);
     }
 
     $pdo->commit();
-    echo json_encode(['status' => 'success', 'series_id' => $seriesId]);
-} catch (Exception $e) {
-    $pdo->rollBack();
+    echo json_encode([
+        'status'          => 'success',
+        'schedule_id'     => $scheduleId,
+        'hshwr_series_id' => $hshwrSeriesId,
+        'inserted_rows'   => count($cleanRows),
+    ]);
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
     http_response_code(500);
-    echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
+    echo json_encode(['status' => 'error', 'message' => 'Database error while saving draw']);
 }
