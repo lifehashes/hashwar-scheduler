@@ -3,14 +3,20 @@ header('Content-Type: application/json');
 
 include_once __DIR__ . '/../../../priv/db_conf_laniakea.php';
 
-$seriesId = isset($_GET['series_id']) ? (int)$_GET['series_id'] : 0;
-$phaseId = isset($_GET['phaseId']) ? (int)$_GET['phaseId'] : 1;
+$hshwrSeriesId = (isset($_GET['hshwr_series_id']) && ctype_digit((string)$_GET['hshwr_series_id']))
+    ? (int)$_GET['hshwr_series_id'] : 0;
+$scheduleId = (isset($_GET['schedule_id']) && ctype_digit((string)$_GET['schedule_id']))
+    ? (int)$_GET['schedule_id'] : 0;
+$legacySeriesId = (isset($_GET['series_id']) && ctype_digit((string)$_GET['series_id']))
+    ? (int)$_GET['series_id'] : 0;
+
+$phaseId = isset($_GET['phaseId']) ? (int)$_GET['phaseId'] : (isset($_GET['phase_id']) ? (int)$_GET['phase_id'] : 1);
 if (!in_array($phaseId, [1, 2, 3], true)) {
     $phaseId = 1;
 }
 
-if ($seriesId <= 0) {
-    echo json_encode(['success' => false, 'error' => 'Missing or invalid series_id parameter']);
+if ($hshwrSeriesId <= 0 && $scheduleId <= 0 && $legacySeriesId <= 0) {
+    echo json_encode(['success' => false, 'error' => 'Missing or invalid hshwr_series_id, schedule_id, or series_id parameter']);
     exit;
 }
 
@@ -20,7 +26,7 @@ if (!isset($pdo)) {
 }
 
 /**
- * Normalizes glyph names across series_participants, matches, and GLYPHREG.BATTLE_NAME
+ * Normalizes glyph names across hshwr_series_participants, matches, and GLYPHREG.BATTLE_NAME
  * (handles case differences, underscores vs spaces, and whitespace).
  */
 function norm_glyph_key(string $s): string {
@@ -31,6 +37,72 @@ function norm_glyph_key(string $s): string {
 }
 
 try {
+    $seriesCode = null;
+
+    // Resolve canonical hshwr_series_id + schedule_id + series_code
+    if ($hshwrSeriesId > 0) {
+        $resStmt = $pdo->prepare("
+            SELECT s.id AS hshwr_series_id, s.schedule_id, hs.series_code
+            FROM `hshwr_series` s
+            LEFT JOIN `hshwr_schedule` hs ON hs.id = s.schedule_id
+            WHERE s.id = ?
+            LIMIT 1
+        ");
+        $resStmt->execute([$hshwrSeriesId]);
+        $row = $resStmt->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            $hshwrSeriesId = (int)$row['hshwr_series_id'];
+            $scheduleId    = (int)($row['schedule_id'] ?? $scheduleId);
+            $seriesCode    = $row['series_code'] ?? null;
+        }
+    }
+
+    if ($hshwrSeriesId <= 0 && $scheduleId > 0) {
+        $resStmt = $pdo->prepare("
+            SELECT s.id AS hshwr_series_id, hs.id AS schedule_id, hs.series_code
+            FROM `hshwr_schedule` hs
+            LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
+            WHERE hs.id = ?
+            ORDER BY s.id DESC
+            LIMIT 1
+        ");
+        $resStmt->execute([$scheduleId]);
+        $row = $resStmt->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            $hshwrSeriesId = !empty($row['hshwr_series_id']) ? (int)$row['hshwr_series_id'] : 0;
+            $scheduleId    = (int)$row['schedule_id'];
+            $seriesCode    = $row['series_code'] ?? null;
+        }
+    }
+
+    if ($hshwrSeriesId <= 0 && $legacySeriesId > 0) {
+        $resStmt = $pdo->prepare("
+            SELECT s.id AS hshwr_series_id, hs.id AS schedule_id, hs.series_code
+            FROM `hshwr_series` s
+            JOIN `hshwr_schedule` hs ON hs.id = s.schedule_id
+            WHERE hs.entry_kind = 'SERIES'
+              AND CAST(hs.series_code AS UNSIGNED) = ?
+            ORDER BY hs.season_year DESC, s.id DESC
+            LIMIT 1
+        ");
+        $resStmt->execute([$legacySeriesId]);
+        $row = $resStmt->fetch(PDO::FETCH_ASSOC);
+        if ($row) {
+            $hshwrSeriesId = (int)$row['hshwr_series_id'];
+            $scheduleId    = (int)$row['schedule_id'];
+            $seriesCode    = $row['series_code'] ?? null;
+        }
+    }
+
+    if ($hshwrSeriesId <= 0 && $scheduleId <= 0) {
+        echo json_encode(['success' => false, 'error' => 'Unable to resolve series in hshwr_series / hshwr_schedule']);
+        exit;
+    }
+
+    $scopeCol    = $hshwrSeriesId > 0 ? 'hshwr_series_id' : 'schedule_id';
+    $scopeVal    = $hshwrSeriesId > 0 ? $hshwrSeriesId : $scheduleId;
+    $displayCode = $seriesCode ?: ($legacySeriesId > 0 ? (string)$legacySeriesId : (string)$scopeVal);
+
     // 1. Fetch participants for the requested phase (1 = Groups A-D, 2 = Redemption KO A-D, 3 = Finale KO 'F')
     if ($phaseId === 3) {
         $stmtPart = $pdo->prepare("
@@ -39,14 +111,14 @@ try {
                 tournament_id,
                 glyph_name,
                 group_label,
-                MODE AS mode
-            FROM series_participants
-            WHERE series_id = :series_id
-              AND (phase_id = 3 OR LOWER(TRIM(group_label)) = 'f')
+                mode
+            FROM `hshwr_series_participants`
+            WHERE {$scopeCol} = :scope_id
+              AND (phase_id = '3' OR LOWER(TRIM(group_label)) = 'f')
               AND status = 'active'
             ORDER BY id ASC
         ");
-        $stmtPart->execute([':series_id' => $seriesId]);
+        $stmtPart->execute([':scope_id' => $scopeVal]);
     } else {
         $stmtPart = $pdo->prepare("
             SELECT
@@ -54,16 +126,16 @@ try {
                 tournament_id,
                 glyph_name,
                 group_label,
-                MODE AS mode
-            FROM series_participants
-            WHERE series_id = :series_id
+                mode
+            FROM `hshwr_series_participants`
+            WHERE {$scopeCol} = :scope_id
               AND phase_id = :phase_id
               AND status = 'active'
             ORDER BY group_label ASC, id ASC
         ");
         $stmtPart->execute([
-            ':series_id' => $seriesId,
-            ':phase_id'  => $phaseId
+            ':scope_id' => $scopeVal,
+            ':phase_id' => (string)$phaseId
         ]);
     }
 
@@ -72,7 +144,7 @@ try {
     if (empty($participants)) {
         echo json_encode([
             'success' => false,
-            'error'   => "No active phase {$phaseId} participants found for series_id={$seriesId}"
+            'error'   => "No active phase {$phaseId} participants found for {$scopeCol}={$scopeVal}"
         ]);
         exit;
     }
@@ -82,7 +154,6 @@ try {
     $participantKeys = [];
 
     foreach ($participants as $row) {
-        // Phase 3 always has group indicator 'f' (no group distinction during finale)
         $gLabel = ($phaseId === 3) ? 'F' : strtoupper(trim((string)$row['group_label']));
         if ($gLabel === '') {
             $gLabel = ($phaseId === 3) ? 'F' : 'A';
@@ -120,7 +191,7 @@ try {
 
     // 2. Fetch GLYPHREG metadata (BATTLE_NAME, OWNER, BIN, HASH)
     $glyphMetaMap = [];
-    $glyphStmt = $pdo->query("SELECT * FROM GLYPHREG");
+    $glyphStmt = $pdo->query("SELECT * FROM `GLYPHREG`");
     while ($gRow = $glyphStmt->fetch(PDO::FETCH_ASSOC)) {
         $lowerRow = array_change_key_case($gRow, CASE_LOWER);
         $rawName = $lowerRow['battle_name'] ?? $lowerRow['glyph_name'] ?? $lowerRow['name'] ?? '';
@@ -135,12 +206,17 @@ try {
         }
     }
 
-    // 3. Fetch participation counts per glyph across series (matching baseline)
+    // 3. Fetch participation counts per glyph across series (canonical schema)
     $seriesCounts = [];
     $partCountStmt = $pdo->query("
-        SELECT glyph_name, COUNT(DISTINCT series_id) AS series_count
-        FROM series_participants
-        WHERE phase_id = 1
+        SELECT
+            glyph_name,
+            COUNT(DISTINCT COALESCE(
+                NULLIF(CAST(hshwr_series_id AS CHAR), '0'),
+                CONCAT('sched:', schedule_id)
+            )) AS series_count
+        FROM `hshwr_series_participants`
+        WHERE phase_id = '1'
         GROUP BY glyph_name
     ");
     while ($cRow = $partCountStmt->fetch(PDO::FETCH_ASSOC)) {
@@ -152,17 +228,20 @@ try {
 
     // 4. Fetch historical medals (gold / silver / bronze from phase 3 / finale matches)
     $medals = [];
-    $initMedal = function($k) use (&$medals) {
+    $initMedal = function ($k) use (&$medals) {
         if (!isset($medals[$k])) {
             $medals[$k] = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
         }
     };
 
     $finaleStmt = $pdo->query("
-        SELECT DISTINCT series_id, tournament_id
-        FROM series_participants
-        WHERE (phase_id = 3 OR LOWER(group_label) = 'f')
+        SELECT DISTINCT
+            COALESCE(NULLIF(hshwr_series_id, 0), schedule_id) AS series_key,
+            tournament_id
+        FROM `hshwr_series_participants`
+        WHERE (phase_id = '3' OR LOWER(TRIM(group_label)) = 'f')
           AND tournament_id IS NOT NULL
+          AND tournament_id > 0
     ");
     $finales = $finaleStmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -175,8 +254,8 @@ try {
                 m.p2_glyph_name AS p2,
                 COALESCE(SUM(mr.p1_final_score), 0) AS total_p1,
                 COALESCE(SUM(mr.p2_final_score), 0) AS total_p2
-            FROM matches m
-            LEFT JOIN match_rounds mr ON m.id = mr.match_id
+            FROM `matches` m
+            LEFT JOIN `match_rounds` mr ON m.id = mr.match_id
             WHERE m.tournament_id = :tournament_id
             GROUP BY m.id, m.match_designation, m.p1_glyph_name, m.p2_glyph_name
         ");
@@ -253,8 +332,8 @@ try {
                 mr.round_number,
                 COALESCE(mr.p1_final_score, 0) AS p1_score,
                 COALESCE(mr.p2_final_score, 0) AS p2_score
-            FROM matches m
-            LEFT JOIN match_rounds mr ON m.id = mr.match_id
+            FROM `matches` m
+            LEFT JOIN `match_rounds` mr ON m.id = mr.match_id
             WHERE m.tournament_id IN ($placeholders)
             ORDER BY m.tournament_id ASC, m.id ASC, mr.round_number ASC
         ");
@@ -299,10 +378,13 @@ try {
     ksort($groups);
 
     echo json_encode([
-        'success'   => true,
-        'series_id' => $seriesId,
-        'phase'     => $phaseId,
-        'groups'    => array_values($groups)
+        'success'         => true,
+        'series_id'       => $legacySeriesId > 0 ? $legacySeriesId : $scopeVal,
+        'hshwr_series_id' => $hshwrSeriesId > 0 ? $hshwrSeriesId : null,
+        'schedule_id'     => $scheduleId > 0 ? $scheduleId : null,
+        'series_code'     => $displayCode,
+        'phase'           => $phaseId,
+        'groups'          => array_values($groups)
     ]);
 
 } catch (PDOException $e) {

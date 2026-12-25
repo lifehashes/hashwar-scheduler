@@ -565,12 +565,11 @@
     <div class="terminal-header" id="header-banner">[ SYSTEM INITIALIZED // HASHWAR SERIES TELEMETRY ]</div>
 
     <div class="workspace layout-left" style="flex-direction: column; width: 100%;">
-        
         <!-- Playback, Series, Layout & Phase Control Bar -->
         <div class="replay-controls">
             <div class="control-cluster">
                 <label for="series-input" class="telemetry-readout">SERIES:</label>
-                <input type="number" id="series-input" class="term-input" value="42" min="1">
+                <input type="number" id="series-input" class="term-input" value="44" min="1">
                 <button id="btn-load" class="term-btn">LOAD</button>
                 <button id="btn-play" class="term-btn active">PAUSE</button>
                 <button id="btn-restart" class="term-btn">RESET</button>
@@ -628,22 +627,17 @@
         <div class="groups-grid" id="groups-grid">
             <!-- Populated dynamically -->
         </div>
-
     </div>
 </div>
 
 <script>
-/**
- * HashwarSeriesReplay
- * Supports all 3 phases of a Hashwar weekly series:
- * - Phase 1: 4 Groups of 8 Glyphs (Round-Robin) -> 4-Groups view OR Single-Group + Circular Orbit visualizer
- * - Phase 2: Redemption Day KO (4 Groups of 4 Glyphs, 3 matches of 4 rounds each) -> 4-Groups view OR Single-Group + 4-Glyph KO Bracket visualizer
- * - Phase 3: Weekly Finale KO (16 Glyphs, group_label 'F', symmetric left/right binary tree populated top-down on left then top-down on right)
- */
 class HashwarSeriesReplay {
     constructor() {
-        this.seriesId = 42;
-        this.phaseId = 1; // 1 = Phase 1 (Groups), 2 = Phase 2 (Redemption KO), 3 = Phase 3 (Finale KO)
+        this.seriesId = 44;
+        this.hshwrSeriesId = null;
+        this.scheduleId = null;
+        this.seriesLabel = '44';
+        this.phaseId = 1;
         this.groupsData = [];
         this.timeline = [];
         this.currentStep = 0;
@@ -654,17 +648,14 @@ class HashwarSeriesReplay {
         this.lastFrameTs = 0;
         this.rafId = null;
 
-        // Dimension 1: 'all' (4 groups side-by-side) | 'single' (selected group + visualizer)
         this.viewMode = 'all';
         this.selectedGroup = 'A';
 
-        // Live toroidal Game of Life simulation state for Phase 1 circular orbit portals
         this.ringSimMap = new Map();
         this.ringStepTimerMs = 0;
         this.stageCanvas = null;
         this.stageCtx = null;
 
-        // DOM references
         this.headerEl = document.getElementById('header-banner');
         this.gridEl = document.getElementById('groups-grid');
         this.seriesInput = document.getElementById('series-input');
@@ -698,7 +689,11 @@ class HashwarSeriesReplay {
     bindEvents() {
         this.btnLoad.addEventListener('click', () => {
             const val = parseInt(this.seriesInput.value, 10);
-            if (val > 0) this.loadSeries(val, this.phaseId);
+            if (val > 0) {
+                this.hshwrSeriesId = null;
+                this.scheduleId = null;
+                this.loadSeries(val, this.phaseId);
+            }
         });
 
         this.seriesInput.addEventListener('keydown', (e) => {
@@ -772,6 +767,16 @@ class HashwarSeriesReplay {
 
     syncUrlParams() {
         const url = new URL(window.location);
+        if (this.hshwrSeriesId) {
+            url.searchParams.set('hshwr_series_id', this.hshwrSeriesId);
+        } else {
+            url.searchParams.delete('hshwr_series_id');
+        }
+        if (this.scheduleId) {
+            url.searchParams.set('schedule_id', this.scheduleId);
+        } else {
+            url.searchParams.delete('schedule_id');
+        }
         url.searchParams.set('series_id', this.seriesId);
         url.searchParams.set('phaseId', this.phaseId);
         url.searchParams.delete('phase');
@@ -847,10 +852,16 @@ class HashwarSeriesReplay {
         this.updateControlStates();
         this.syncUrlParams();
 
-        this.headerEl.textContent = `[ FETCHING SERIES #${seriesId} // ${this.getPhaseLabel(this.phaseId)}... ]`;
+        const qs = new URLSearchParams();
+        if (this.hshwrSeriesId) qs.set('hshwr_series_id', this.hshwrSeriesId);
+        if (this.scheduleId) qs.set('schedule_id', this.scheduleId);
+        if (seriesId) qs.set('series_id', seriesId);
+        qs.set('phaseId', this.phaseId);
+
+        this.headerEl.textContent = `[ FETCHING SERIES #${this.seriesLabel || seriesId} // ${this.getPhaseLabel(this.phaseId)}... ]`;
 
         try {
-            const res = await fetch(`php/get_series_timeline-v6.php?series_id=${seriesId}&phaseId=${this.phaseId}`);
+            const res = await fetch(`php/get_series_timeline-v6.php?${qs.toString()}`);
             const data = await res.json();
 
             if (!data.success) {
@@ -860,6 +871,18 @@ class HashwarSeriesReplay {
                 this.headerEl.textContent = `[ ERROR // ${data.error || 'FAILED TO LOAD TELEMETRY'} ]`;
                 return;
             }
+
+            if (data.hshwr_series_id) this.hshwrSeriesId = parseInt(data.hshwr_series_id, 10);
+            if (data.schedule_id) this.scheduleId = parseInt(data.schedule_id, 10);
+            if (data.series_code) {
+                this.seriesLabel = String(data.series_code).replace(/^0+/, '') || '0';
+                if (/^\d+$/.test(this.seriesLabel)) {
+                    this.seriesInput.value = this.seriesLabel;
+                }
+            } else {
+                this.seriesLabel = String(seriesId);
+            }
+            this.syncUrlParams();
 
             this.groupsData = data.groups || [];
             this.groupSelect.innerHTML = '';
@@ -883,7 +906,7 @@ class HashwarSeriesReplay {
 
             this.buildDOMPanels();
             this.seek(0);
-            this.headerEl.textContent = `[ SERIES #${seriesId} // ${this.getPhaseLabel(this.phaseId)} (${Math.max(0, this.timeline.length - 1)} ROUND TICKS) ]`;
+            this.headerEl.textContent = `[ SERIES #${this.seriesLabel} // ${this.getPhaseLabel(this.phaseId)} (${Math.max(0, this.timeline.length - 1)} ROUND TICKS) ]`;
             this.play();
         } catch (err) {
             console.error('Series fetch failed:', err);
@@ -891,9 +914,6 @@ class HashwarSeriesReplay {
         }
     }
 
-    /**
-     * Parses a 16x16 grid of 0/1 cells from raw binary or RLE string.
-     */
     parsePatternGrid16(bin, size = 16) {
         const grid = new Uint8Array(size * size);
         if (!bin) return grid;
@@ -915,9 +935,7 @@ class HashwarSeriesReplay {
             return grid;
         }
 
-        let row = 0;
-        let col = 0;
-        let numBuf = '';
+        let row = 0, col = 0, numBuf = '';
         for (let i = 0; i < cleanBin.length; i++) {
             const ch = cleanBin[i];
             if (/[0-9]/.test(ch)) {
@@ -951,12 +969,8 @@ class HashwarSeriesReplay {
     getGlyphColor(hash) {
         if (hash && typeof hash === 'string') {
             const cleaned = hash.replace(/^#/, '');
-            if (cleaned.length >= 9) {
-                return '#' + cleaned.substring(3, 9);
-            }
-            if (cleaned.length >= 6) {
-                return '#' + cleaned.substring(0, 6);
-            }
+            if (cleaned.length >= 9) return '#' + cleaned.substring(3, 9);
+            if (cleaned.length >= 6) return '#' + cleaned.substring(0, 6);
         }
         return '#39ff14';
     }
@@ -1120,7 +1134,6 @@ class HashwarSeriesReplay {
         this.gridEl.classList.toggle('phase-1-mode', this.phaseId === 1);
         this.gridEl.classList.toggle('phase-2-mode', this.phaseId === 2);
 
-        // Phase 1 & Phase 2: Render group roster panels (all 4 in 'all' view, or selected 1 in 'single' view)
         if (!isFinale) {
             for (const group of visibleGroups) {
                 const gLabel = group.group_label;
@@ -1223,7 +1236,6 @@ class HashwarSeriesReplay {
             }
         }
 
-        // Right 2 columns in Single-Group mode (Phase 1 Orbit OR Phase 2 KO Tree) OR Full Width in Phase 3 Finale KO Tree
         if (this.hasCanvasStage() && visibleGroups.length > 0) {
             const activeGroup = visibleGroups[0];
             if (this.phaseId === 1) {
@@ -1243,7 +1255,7 @@ class HashwarSeriesReplay {
                 metaText = '4 GLYPHS · 3 MATCHES · 4 ROUNDS';
                 footerLeft = 'SEMIFINALS → GROUP REDEMPTION FINAL · WINNER ADVANCES TO FINALE';
             } else {
-                titleText = `WEEKLY FINALE BRACKET // SERIES #${this.seriesId}`;
+                titleText = `WEEKLY FINALE BRACKET // SERIES #${this.seriesLabel}`;
                 metaText = '16 GLYPHS · SYMMETRIC KNOCK-OUT TREE';
                 footerLeft = 'LEFT BRACKET (SEEDS 1–8) & RIGHT BRACKET (SEEDS 9–16) → GRAND FINAL';
             }
@@ -1296,9 +1308,6 @@ class HashwarSeriesReplay {
         }
     }
 
-    /**
-     * Phase 1 Single-Group Visualizer: Circular 8-Glyph Round-Robin Orbit
-     */
     renderRoundRobinRing() {
         const ctx = this.stageCtx;
         const dpr = window.devicePixelRatio || 1;
@@ -1352,7 +1361,6 @@ class HashwarSeriesReplay {
             };
         });
 
-        // Subtle outer clock-track ring
         const clockTrackRadius = orbitRadius + portalRadius + 13;
         ctx.save();
         ctx.strokeStyle = 'rgba(57, 255, 20, 0.14)';
@@ -1363,7 +1371,6 @@ class HashwarSeriesReplay {
         ctx.stroke();
         ctx.restore();
 
-        // Round-robin chords (unplayed, 1 leg played, both legs played)
         const getPairKey = (a, b) => (a.key < b.key ? `${a.key}||${b.key}` : `${b.key}||${a.key}`);
 
         ctx.save();
@@ -1373,7 +1380,6 @@ class HashwarSeriesReplay {
                 const b = nodes[j];
                 const legs = pairStates[getPairKey(a, b)] || 0;
                 const isCurrentPair = a.isActive && b.isActive;
-
                 if (isCurrentPair) continue;
 
                 ctx.beginPath();
@@ -1395,7 +1401,6 @@ class HashwarSeriesReplay {
         }
         ctx.restore();
 
-        // Active duel gradient beam
         const activeNodes = nodes.filter((n) => n.isActive);
         if (activeNodes.length >= 2) {
             const [a, b] = activeNodes;
@@ -1414,7 +1419,6 @@ class HashwarSeriesReplay {
             ctx.restore();
         }
 
-        // Solid UI-green triangle on outside of orbit ring indicating Slot A
         const slotANode = nodes.find((n) => n.isSlotA);
         if (slotANode) {
             const tipR = orbitRadius + portalRadius + 6;
@@ -1526,9 +1530,6 @@ class HashwarSeriesReplay {
         }
     }
 
-    /**
-     * Helper to draw a single match box in a knock-out bracket canvas
-     */
     drawBracketMatchCard(ctx, opts) {
         const {
             x, y, w, h,
@@ -1536,13 +1537,12 @@ class HashwarSeriesReplay {
             p1Name, p2Name,
             p1Score, p2Score,
             p1Color, p2Color,
-            status, // 'pending' | 'active' | 'done'
-            winnerSlot // 0 | 1 | 2
+            status,
+            winnerSlot
         } = opts;
 
         ctx.save();
 
-        // Card background & border
         ctx.fillStyle = status === 'active'
             ? 'rgba(57, 255, 20, 0.11)'
             : status === 'done'
@@ -1558,7 +1558,6 @@ class HashwarSeriesReplay {
         ctx.fillRect(x, y, w, h);
         ctx.strokeRect(x, y, w, h);
 
-        // Optional small header label above card
         if (label) {
             ctx.font = 'bold 9px monospace';
             ctx.fillStyle = status === 'active' ? '#39ff14' : '#7b8c7b';
@@ -1585,11 +1584,9 @@ class HashwarSeriesReplay {
                 ctx.fillRect(x + 1, topY + 1, w - 2, slotH - 2);
             }
 
-            // Color swatch bar on left edge (dimmed when TBD)
             ctx.fillStyle = isTbd ? 'rgba(255, 255, 255, 0.14)' : (color || '#39ff14');
             ctx.fillRect(x + 3, topY + 4, 3, slotH - 8);
 
-            // Glyph name
             ctx.font = isWinner ? 'bold 10px monospace' : '10px monospace';
             ctx.fillStyle = isTbd ? '#556355' : (isLoser ? '#667566' : (isWinner ? '#39ff14' : '#e8f5e8'));
             ctx.textAlign = 'left';
@@ -1597,7 +1594,6 @@ class HashwarSeriesReplay {
             const clipped = display.length > maxChars ? display.slice(0, maxChars - 1) + '…' : display;
             ctx.fillText(clipped, x + 10, topY + slotH * 0.68);
 
-            // Score on right
             if (status === 'active' || status === 'done') {
                 ctx.textAlign = 'right';
                 ctx.font = 'bold 10px monospace';
@@ -1612,10 +1608,6 @@ class HashwarSeriesReplay {
         ctx.restore();
     }
 
-    /**
-     * Phase 2 Single-Group Visualizer: 4-Glyph Knock-Out Bracket (2 Semifinals -> 1 Group Redemption Final -> Winner)
-     * Later-stage slots stay TBD until their preceding match finishes.
-     */
     renderPhase2Bracket() {
         const ctx = this.stageCtx;
         const dpr = window.devicePixelRatio || 1;
@@ -1663,7 +1655,6 @@ class HashwarSeriesReplay {
         const sf2Y = h * 0.74 - cardH / 2;
         const finY = h * 0.49 - cardH / 2;
 
-        // Draw connector lines SF1 & SF2 -> Final
         ctx.save();
         ctx.strokeStyle = 'rgba(57, 255, 20, 0.35)';
         ctx.lineWidth = 1.6;
@@ -1724,7 +1715,6 @@ class HashwarSeriesReplay {
             winnerSlot: rawFin.winnerSlot || 0
         });
 
-        // Finale Qualifier Box on Right (only populated once Redemption Final finishes)
         const qualBoxW = Math.max(125, w - col3X - 18);
         const qualBoxH = 54;
         const qualDone = (rawFin.status === 'done' && rawFin.winnerName);
@@ -1759,12 +1749,6 @@ class HashwarSeriesReplay {
         }
     }
 
-    /**
-     * Phase 3 Weekly Finale Visualizer:
-     * Symmetric 16-Glyph Knock-Out Binary Tree:
-     * Only Round of 16 is populated initially; QF, SF, Grand Final, and Champion slots
-     * populate progressively as earlier matches complete.
-     */
     renderPhase3FinaleBracket() {
         const ctx = this.stageCtx;
         const dpr = window.devicePixelRatio || 1;
@@ -1818,62 +1802,31 @@ class HashwarSeriesReplay {
 
         const qfLeft = [0, 1].map((i) => {
             const raw = getRawMatch(8 + i, `QF · L${i + 1}`);
-            return {
-                ...raw,
-                p1: winnerIfDone(r16Left[i * 2]),
-                p2: winnerIfDone(r16Left[i * 2 + 1])
-            };
+            return { ...raw, p1: winnerIfDone(r16Left[i * 2]), p2: winnerIfDone(r16Left[i * 2 + 1]) };
         });
 
         const qfRight = [0, 1].map((i) => {
             const raw = getRawMatch(10 + i, `QF · R${i + 1}`);
-            return {
-                ...raw,
-                p1: winnerIfDone(r16Right[i * 2]),
-                p2: winnerIfDone(r16Right[i * 2 + 1])
-            };
+            return { ...raw, p1: winnerIfDone(r16Right[i * 2]), p2: winnerIfDone(r16Right[i * 2 + 1]) };
         });
 
-        const rawSfLeft = getRawMatch(12, 'SEMIFINAL · LEFT');
-        const sfLeft = {
-            ...rawSfLeft,
-            p1: winnerIfDone(qfLeft[0]),
-            p2: winnerIfDone(qfLeft[1])
-        };
+        const sfLeft = { ...getRawMatch(12, 'SEMIFINAL · LEFT'), p1: winnerIfDone(qfLeft[0]), p2: winnerIfDone(qfLeft[1]) };
+        const sfRight = { ...getRawMatch(13, 'SEMIFINAL · RIGHT'), p1: winnerIfDone(qfRight[0]), p2: winnerIfDone(qfRight[1]) };
+        const grandFinal = { ...getRawMatch(14, 'GRAND FINAL'), p1: winnerIfDone(sfLeft), p2: winnerIfDone(sfRight) };
 
-        const rawSfRight = getRawMatch(13, 'SEMIFINAL · RIGHT');
-        const sfRight = {
-            ...rawSfRight,
-            p1: winnerIfDone(qfRight[0]),
-            p2: winnerIfDone(qfRight[1])
-        };
-
-        const rawGrandFinal = getRawMatch(14, 'GRAND FINAL');
-        const grandFinal = {
-            ...rawGrandFinal,
-            p1: winnerIfDone(sfLeft),
-            p2: winnerIfDone(sfRight)
-        };
-
-        // Symmetric 7-column layout across canvas width
         const marginX = 14;
         const colGap = Math.max(12, w * 0.016);
         const cardW = Math.max(112, (w - marginX * 2 - colGap * 6) / 7);
         const cardH = 44;
-
         const colX = (c) => marginX + c * (cardW + colGap);
 
         const topPad = 36;
         const usableH = h - topPad - 24;
         const r16Centers = [0.125, 0.375, 0.625, 0.875].map((f) => topPad + usableH * f);
-        const qfCenters = [
-            (r16Centers[0] + r16Centers[1]) / 2,
-            (r16Centers[2] + r16Centers[3]) / 2
-        ];
+        const qfCenters = [(r16Centers[0] + r16Centers[1]) / 2, (r16Centers[2] + r16Centers[3]) / 2];
         const sfCenter = (qfCenters[0] + qfCenters[1]) / 2;
         const finalCenter = sfCenter;
 
-        // Draw connector lines
         ctx.save();
         ctx.strokeStyle = 'rgba(57, 255, 20, 0.30)';
         ctx.lineWidth = 1.3;
@@ -1908,7 +1861,6 @@ class HashwarSeriesReplay {
         ctx.moveTo(colX(4), sfCenter);
         ctx.lineTo(colX(3) + cardW, finalCenter);
         ctx.stroke();
-
         ctx.restore();
 
         const renderSlotCard = (cIdx, centerY, mObj) => {
@@ -1937,7 +1889,6 @@ class HashwarSeriesReplay {
         renderSlotCard(4, sfCenter, sfRight);
         renderSlotCard(3, finalCenter, grandFinal);
 
-        // Weekly Champion Banner directly above Grand Final (only populated once Grand Final finishes)
         const champBoxW = cardW + 18;
         const champBoxH = 44;
         const champX = colX(3) - 9;
@@ -1956,7 +1907,7 @@ class HashwarSeriesReplay {
         ctx.font = 'bold 9px monospace';
         ctx.fillStyle = '#ffd700';
         ctx.textAlign = 'center';
-        ctx.fillText(`★ SERIES #${this.seriesId} CHAMPION ★`, champX + champBoxW / 2, champY + 14);
+        ctx.fillText(`★ SERIES #${this.seriesLabel} CHAMPION ★`, champX + champBoxW / 2, champY + 14);
 
         ctx.font = 'bold 11px monospace';
         ctx.fillStyle = champDone ? '#ffffff' : '#556355';
@@ -1981,7 +1932,7 @@ class HashwarSeriesReplay {
     getSlotY(rankIdx) {
         let y = rankIdx * 52;
         if (this.phaseId === 2) {
-            if (rankIdx >= 1) y += 6; // Cut-line between #1 (advances) and #2-#4 (eliminated)
+            if (rankIdx >= 1) y += 6;
             return y;
         }
         if (rankIdx >= 3) y += 6;
@@ -2062,15 +2013,14 @@ class HashwarSeriesReplay {
                 p2: m.p2,
                 p1Score: 0,
                 p2Score: 0,
-                status: 'pending', // 'pending' | 'active' | 'done'
+                status: 'pending',
                 winnerSlot: 0,
                 winnerName: null
             }));
 
             const cloneKoStates = () => koStates.map((k) => ({ ...k }));
 
-            const snapshots = [];
-            snapshots.push({
+            const snapshots = [{
                 matchIndex: 0,
                 totalMatches: group.matches.length,
                 designation: 'INITIAL SEEDING',
@@ -2084,7 +2034,7 @@ class HashwarSeriesReplay {
                 pairStates: serializePairStates(),
                 koMatches: cloneKoStates(),
                 standings: rankRoster()
-            });
+            }];
 
             group.matches.forEach((match, mIdx) => {
                 const rounds = (match.rounds && match.rounds.length > 0)
@@ -2111,20 +2061,11 @@ class HashwarSeriesReplay {
                     const g1 = stats.get(this.normKey(match.p1));
                     const g2 = stats.get(this.normKey(match.p2));
 
-                    if (g1) {
-                        g1.rawScore += s1;
-                        g1.points += s1;
-                    }
-                    if (g2) {
-                        g2.rawScore += s2;
-                        g2.points += s2;
-                    }
+                    if (g1) { g1.rawScore += s1; g1.points += s1; }
+                    if (g2) { g2.rawScore += s2; g2.points += s2; }
 
-                    if (s1 > s2) {
-                        if (g1) g1.roundWins++;
-                    } else if (s2 > s1) {
-                        if (g2) g2.roundWins++;
-                    }
+                    if (s1 > s2) { if (g1) g1.roundWins++; }
+                    else if (s2 > s1) { if (g2) g2.roundWins++; }
 
                     const fmtPts = (val) => Number.isInteger(val) ? String(val) : val.toFixed(1);
 
@@ -2139,9 +2080,7 @@ class HashwarSeriesReplay {
 
                         if (p1Wins) {
                             if (g1) g1.matchWins++;
-                            if ((this.phaseId === 2 || this.phaseId === 3) && g2) {
-                                g2.eliminatedAtMatch = mIdx + 1;
-                            }
+                            if ((this.phaseId === 2 || this.phaseId === 3) && g2) g2.eliminatedAtMatch = mIdx + 1;
                             if (koStates[mIdx]) {
                                 koStates[mIdx].status = 'done';
                                 koStates[mIdx].winnerSlot = 1;
@@ -2149,9 +2088,7 @@ class HashwarSeriesReplay {
                             }
                         } else {
                             if (g2) g2.matchWins++;
-                            if ((this.phaseId === 2 || this.phaseId === 3) && g1) {
-                                g1.eliminatedAtMatch = mIdx + 1;
-                            }
+                            if ((this.phaseId === 2 || this.phaseId === 3) && g1) g1.eliminatedAtMatch = mIdx + 1;
                             if (koStates[mIdx]) {
                                 koStates[mIdx].status = 'done';
                                 koStates[mIdx].winnerSlot = 2;
@@ -2330,12 +2267,17 @@ class HashwarSeriesReplay {
 
 window.addEventListener('DOMContentLoaded', () => {
     const params = new URLSearchParams(window.location.search);
-    const initialSeries = parseInt(params.get('series_id'), 10) || 42;
+    const initialHshwrSeries = parseInt(params.get('hshwr_series_id'), 10) || null;
+    const initialSchedule = parseInt(params.get('schedule_id'), 10) || null;
+    const initialSeries = parseInt(params.get('series_id'), 10) || 44;
     const initialPhase = parseInt(params.get('phaseId') ?? params.get('phase'), 10) || 1;
     const initialView = params.get('view') === 'single' ? 'single' : 'all';
     const initialGroup = (params.get('group') || 'A').toUpperCase();
 
     window.hashwarReplay = new HashwarSeriesReplay();
+    window.hashwarReplay.hshwrSeriesId = initialHshwrSeries;
+    window.hashwarReplay.scheduleId = initialSchedule;
+    window.hashwarReplay.seriesLabel = String(initialSeries);
     window.hashwarReplay.viewMode = initialView;
     window.hashwarReplay.selectedGroup = initialGroup;
     window.hashwarReplay.loadSeries(initialSeries, initialPhase);

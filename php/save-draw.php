@@ -64,7 +64,17 @@ try {
     $pdo->beginTransaction();
 
     $schedStmt = $pdo->prepare("
-        SELECT hs.id, hs.series_code, hs.start_date, s.id AS hshwr_series_id, s.status
+        SELECT
+            hs.id,
+            hs.season_year,
+            hs.entry_kind,
+            hs.series_code,
+            hs.season_block,
+            hs.weight_class,
+            hs.start_date,
+            s.id AS hshwr_series_id,
+            s.status,
+            s.series_type
         FROM `hshwr_schedule` hs
         LEFT JOIN `hshwr_series` s ON s.schedule_id = hs.id
         WHERE hs.id = ?
@@ -80,6 +90,17 @@ try {
         exit;
     }
 
+    $entryKind = strtoupper(trim((string)($sched['entry_kind'] ?? 'SERIES')));
+    if ($entryKind === 'PLAYOFF') {
+        $pdo->rollBack();
+        http_response_code(409);
+        echo json_encode([
+            'status'  => 'error',
+            'message' => 'Playoff slots must be seeded via php/seed-playoff.php rather than random weekly draw',
+        ]);
+        exit;
+    }
+
     if (in_array(strtoupper((string)($sched['status'] ?? '')), ['COMPLETED', 'LOCKED', 'ARCHIVED'], true)) {
         $pdo->rollBack();
         http_response_code(409);
@@ -87,15 +108,34 @@ try {
         exit;
     }
 
+    $seriesType = strtoupper(trim((string)($sched['series_type'] ?? '')));
+    if ($seriesType === '') {
+        $seriesType = ($entryKind === 'PLAYOFF') ? 'PLAYOFF' : 'WEEKLY';
+    }
+
+    $seasonYear  = (int)($sched['season_year'] ?? date('Y'));
+    $weightClass = trim((string)($sched['weight_class'] ?? ''));
+    $seasonBlock = trim((string)($sched['season_block'] ?? ''));
+    $designation = ($seriesType === 'PLAYOFF')
+        ? ($weightClass !== '' ? "{$seasonYear}-{$weightClass} PLAYOFFS" : ($seasonBlock !== '' ? "{$seasonBlock} PLAYOFFS" : "{$seasonYear} PLAYOFFS"))
+        : 'Weekly Series ' . ($sched['start_date'] ?: date('Y-m-d'));
+
     $hshwrSeriesId = $sched['hshwr_series_id'] !== null ? (int)$sched['hshwr_series_id'] : null;
     if ($hshwrSeriesId === null) {
         $insSeries = $pdo->prepare("
-            INSERT INTO `hshwr_series` (schedule_id, designation, status)
-            VALUES (?, ?, 'ACTIVE')
+            INSERT INTO `hshwr_series` (schedule_id, series_type, designation, status)
+            VALUES (?, ?, ?, 'ACTIVE')
         ");
-        $designation = 'Weekly Series ' . ($sched['start_date'] ?: date('Y-m-d'));
-        $insSeries->execute([$scheduleId, $designation]);
+        $insSeries->execute([$scheduleId, $seriesType, $designation]);
         $hshwrSeriesId = (int)$pdo->lastInsertId();
+    } else {
+        $updSeries = $pdo->prepare("
+            UPDATE `hshwr_series`
+            SET series_type = COALESCE(NULLIF(series_type, ''), ?),
+                designation = COALESCE(NULLIF(designation, ''), ?)
+            WHERE id = ?
+        ");
+        $updSeries->execute([$seriesType, $designation, $hshwrSeriesId]);
     }
 
     $checkStmt = $pdo->prepare("
@@ -154,6 +194,8 @@ try {
         'status'          => 'success',
         'schedule_id'     => $scheduleId,
         'hshwr_series_id' => $hshwrSeriesId,
+        'series_type'     => $seriesType,
+        'designation'     => $designation,
         'inserted_rows'   => count($cleanRows),
     ]);
 } catch (Throwable $e) {

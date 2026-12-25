@@ -61,13 +61,23 @@ class ScoreCalculator
         // --- RULE 1: Finale Participation Points ---
         $finaleStmt = $this->db->prepare("
             SELECT DISTINCT
-                COALESCE(hsp.schedule_id, hsp.hshwr_series_id) AS series_id,
+                COALESCE(
+                    NULLIF(TRIM(hs.series_code), ''),
+                    CAST(hsp.hshwr_series_id AS CHAR)
+                ) AS series_id,
+                hs.series_code,
+                hs.season_year,
                 hsp.hshwr_series_id,
+                hsp.schedule_id,
                 hsp.tournament_id,
                 g.BATTLE_NAME AS glyph_name
             FROM `hshwr_series_participants` hsp
             JOIN `GLYPHREG` g
                 ON UPPER(TRIM(hsp.glyph_name)) = UPPER(TRIM(g.BATTLE_NAME))
+            LEFT JOIN `hshwr_series` s
+                ON s.id = hsp.hshwr_series_id
+            LEFT JOIN `hshwr_schedule` hs
+                ON hs.id = COALESCE(s.schedule_id, hsp.schedule_id)
             WHERE g.OWNER = ?
               AND hsp.phase_id = '3'
         ");
@@ -75,13 +85,16 @@ class ScoreCalculator
         $finaleEntries = $finaleStmt->fetchAll(PDO::FETCH_ASSOC);
 
         foreach ($finaleEntries as $entry) {
+            $seriesLabel = $this->formatSeriesLabel($entry);
             $totalScore += 1;
             $breakdown[] = [
                 'rule' => 'FINALE_QUALIFICATION',
                 'points' => 1,
                 'series_id' => $entry['series_id'],
+                'hshwr_series_id' => $entry['hshwr_series_id'],
+                'schedule_id' => $entry['schedule_id'],
                 'glyph_name' => $entry['glyph_name'],
-                'message' => "Awarded 1 point for Glyph '{$entry['glyph_name']}' qualifying for the finale in Series #{$entry['series_id']}."
+                'message' => "Awarded 1 point for Glyph '{$entry['glyph_name']}' qualifying for the finale in Series #{$seriesLabel}."
             ];
         }
 
@@ -133,8 +146,14 @@ class ScoreCalculator
                 g.BATTLE_NAME AS glyph_name,
                 p.points,
                 p.medal,
-                COALESCE(hsp.schedule_id, hsp.hshwr_series_id) AS series_id,
+                COALESCE(
+                    NULLIF(TRIM(hs.series_code), ''),
+                    CAST(hsp.hshwr_series_id AS CHAR)
+                ) AS series_id,
+                hs.series_code,
+                hs.season_year,
                 hsp.hshwr_series_id,
+                hsp.schedule_id,
                 p.tournament_id
             FROM placements p
             JOIN `hshwr_series_participants` hsp
@@ -142,6 +161,10 @@ class ScoreCalculator
                AND UPPER(TRIM(p.glyph_name)) = UPPER(TRIM(hsp.glyph_name))
             JOIN `GLYPHREG` g
                 ON UPPER(TRIM(p.glyph_name)) = UPPER(TRIM(g.BATTLE_NAME))
+            LEFT JOIN `hshwr_series` s
+                ON s.id = hsp.hshwr_series_id
+            LEFT JOIN `hshwr_schedule` hs
+                ON hs.id = COALESCE(s.schedule_id, hsp.schedule_id)
             WHERE hsp.phase_id = '3'
               AND g.OWNER = ?
         ");
@@ -151,13 +174,16 @@ class ScoreCalculator
 
         foreach ($medalEntries as $entry) {
             $pts = (int)$entry['points'];
+            $seriesLabel = $this->formatSeriesLabel($entry);
             $totalScore += $pts;
             $breakdown[] = [
                 'rule' => 'MEDAL_BONUS',
                 'points' => $pts,
                 'series_id' => $entry['series_id'],
+                'hshwr_series_id' => $entry['hshwr_series_id'],
+                'schedule_id' => $entry['schedule_id'],
                 'glyph_name' => $entry['glyph_name'],
-                'message' => "Awarded {$pts} bonus point(s) ({$entry['medal']}) for Glyph '{$entry['glyph_name']}' in Series #{$entry['series_id']}."
+                'message' => "Awarded {$pts} bonus point(s) ({$entry['medal']}) for Glyph '{$entry['glyph_name']}' in Series #{$seriesLabel}."
             ];
         }
 
@@ -166,5 +192,15 @@ class ScoreCalculator
             'score' => $totalScore,
             'breakdown' => $breakdown
         ];
+    }
+
+    private function formatSeriesLabel(array $entry): string
+    {
+        $rawCode = isset($entry['series_code']) ? trim((string)$entry['series_code']) : '';
+        if ($rawCode !== '') {
+            return ltrim($rawCode, '0') !== '' ? ltrim($rawCode, '0') : '0';
+        }
+
+        return (string)($entry['series_id'] ?? $entry['hshwr_series_id'] ?? '');
     }
 }

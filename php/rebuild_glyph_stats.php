@@ -8,46 +8,36 @@ declare(strict_types=1);
  *  - hshwr_glyph_career     (aggregated career stats per glyph)
  *  - hshwr_glyph_series_log (per-series log per glyph)
  *
- * Weekly series grand finales (phase_id = 3) remain `entry_kind = 'SERIES'`
- * (reserving `PLAYOFF` strictly for actual postseason playoff events if merged
- * later), and no synthetic `group_label = 'F'` is injected.
- *
- * Medal assignment uses `series_participants` (`phase_id = 3`) as the source of
- * truth for grand finale tournaments:
- *  - MATCH 1/1 winner -> GOLD, loser -> SILVER
- *  - MATCH 1/2 and MATCH 2/2 losers -> BRONZE (2 per completed series)
- *
- * Finale qualification is derived from phase membership in `series_participants`:
- *  - In `phase_id = 3` AND in `phase_id = 2` -> REDEMPTION
- *  - In `phase_id = 3` AND NOT in `phase_id = 2` -> DIRECT
- *
- * Supports both CLI and temporary browser-bypass execution.
+ * Supports CLI execution, gated browser-bypass execution, and direct
+ * in-process invocation via rebuildGlyphStats(PDO $pdo).
  */
 
-include_once __DIR__ . '/../../../priv/db_conf_laniakea.php';
+if (!defined('HSHWR_REBUILD_SKIP_BOOTSTRAP')) {
+    include_once __DIR__ . '/../../../priv/db_conf_laniakea.php';
 
-$isCli = (PHP_SAPI === 'cli');
+    $isCli = (PHP_SAPI === 'cli');
 
-// Temporary browser bypass flag for local/restricted hosting triggers.
-// Remove or gate behind proper auth/CSRF once CLI/token triggers are restored.
-$allowBrowserBypass = true;
+    // Temporary browser bypass flag for standalone triggers; disable once
+    // internal/API triggers are verified in production.
+    $allowBrowserBypass = true;
 
-if (!$isCli) {
-    header('Content-Type: text/plain; charset=utf-8');
+    if (!$isCli) {
+        header('Content-Type: text/plain; charset=utf-8');
 
-    if (!$allowBrowserBypass) {
-        http_response_code(403);
-        exit("Forbidden: browser execution disabled.\n");
-    }
+        if (!$allowBrowserBypass) {
+            http_response_code(403);
+            exit("Forbidden: browser execution disabled.\n");
+        }
 
-    if (session_status() === PHP_SESSION_NONE) {
-        @session_start();
-    }
+        if (session_status() === PHP_SESSION_NONE) {
+            @session_start();
+        }
 
-    $bypassParam = $_GET['bypass'] ?? '1';
-    if ($bypassParam !== '1' && $bypassParam !== 'true') {
-        http_response_code(400);
-        exit("Missing bypass flag.\n");
+        $bypassParam = $_GET['bypass'] ?? '1';
+        if ($bypassParam !== '1' && $bypassParam !== 'true') {
+            http_response_code(400);
+            exit("Missing bypass flag.\n");
+        }
     }
 }
 
@@ -55,7 +45,7 @@ if (!$isCli) {
  * Normalize glyph names with a collation-safe key so accent/case variants
  * merge consistently in PHP and do not collide on MySQL PRIMARY/UNIQUE keys.
  */
-function canonicalGlyphKey(string $name): string
+function hshwrCanonicalGlyphKey(string $name): string
 {
     $upper = trim($name);
     if ($upper === '') {
@@ -82,13 +72,12 @@ function canonicalGlyphKey(string $name): string
         $upper = $translit;
     }
 
-    $upper = preg_replace('/\s+/', ' ', strtoupper(trim($upper))) ?? strtoupper(trim($upper));
-    return $upper;
+    return preg_replace('/\s+/', ' ', strtoupper(trim($upper))) ?? strtoupper(trim($upper));
 }
 
-function normalizeGlyphName(string $name): string
+function hshwrNormalizeGlyphName(string $name): string
 {
-    $key = canonicalGlyphKey($name);
+    $key = hshwrCanonicalGlyphKey($name);
     if ($key !== '') {
         return $key;
     }
@@ -100,30 +89,13 @@ function normalizeGlyphName(string $name): string
     return strtoupper($fallback);
 }
 
-function getDbPdo(): PDO
-{
-    global $pdo;
-    if (isset($pdo) && $pdo instanceof PDO) {
-        return $pdo;
-    }
-
-    if (function_exists('db')) {
-        $conn = db();
-        if ($conn instanceof PDO) {
-            return $conn;
-        }
-    }
-
-    throw new RuntimeException('No PDO database handle available.');
-}
-
 /**
  * @param array<string, array<string, mixed>> $career
  * @return array<string, mixed>
  */
-function &ensureCareerEntry(array &$career, string $glyphName): array
+function &hshwrEnsureCareerEntry(array &$career, string $glyphName): array
 {
-    $key = normalizeGlyphName($glyphName);
+    $key = hshwrNormalizeGlyphName($glyphName);
     if (!isset($career[$key])) {
         $career[$key] = [
             'glyph_name'            => $key,
@@ -142,7 +114,7 @@ function &ensureCareerEntry(array &$career, string $glyphName): array
     return $career[$key];
 }
 
-function qualRank(string $qual): int
+function hshwrQualRank(string $qual): int
 {
     return match (strtoupper($qual)) {
         'DIRECT'     => 2,
@@ -155,7 +127,7 @@ function qualRank(string $qual): int
  * @param array<string, array<string, mixed>> $logs
  * @return array<string, mixed>
  */
-function &ensureLogEntry(
+function &hshwrEnsureLogEntry(
     array &$logs,
     string $glyphName,
     string $entryKind,
@@ -163,7 +135,7 @@ function &ensureLogEntry(
     int $seriesId,
     ?string $groupLabel
 ): array {
-    $normGlyph = normalizeGlyphName($glyphName);
+    $normGlyph = hshwrNormalizeGlyphName($glyphName);
     $scopeKey  = $entryKind . ':' . $scheduleId . ':' . $seriesId;
     $key       = $normGlyph . '|' . $scopeKey;
 
@@ -186,7 +158,7 @@ function &ensureLogEntry(
     return $logs[$key];
 }
 
-function medalRank(string $medal): int
+function hshwrMedalRank(string $medal): int
 {
     return match (strtoupper($medal)) {
         'GOLD'   => 3,
@@ -196,51 +168,77 @@ function medalRank(string $medal): int
     };
 }
 
-try {
-    $pdo = getDbPdo();
+/**
+ * Rebuilds hshwr_glyph_career and hshwr_glyph_series_log from canonical
+ * hshwr_series_participants, hshwr_series, hshwr_schedule, matches, and match_rounds.
+ *
+ * @return array<string, mixed>
+ */
+function rebuildGlyphStats(PDO $pdo): array
+{
     $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
-    // -------------------------------------------------------------------------
-    // 1. Load schedule metadata (actual columns: entry_kind, start_date, end_date)
-    // -------------------------------------------------------------------------
+    // 1. Load schedule + series metadata
     $scheduleRows = $pdo->query("
         SELECT
-            id,
-            season_year,
-            entry_kind,
-            series_code,
-            start_date,
-            end_date
-        FROM `hshwr_schedule`
-        ORDER BY start_date ASC, id ASC
+            hs.id AS schedule_id,
+            hs.season_year,
+            hs.entry_kind,
+            hs.series_code,
+            hs.start_date,
+            hs.end_date,
+            s.id AS hshwr_series_id
+        FROM `hshwr_schedule` hs
+        LEFT JOIN `hshwr_series` s
+            ON s.schedule_id = hs.id
+        ORDER BY hs.start_date ASC, hs.id ASC
     ")->fetchAll(PDO::FETCH_ASSOC);
 
-    $scheduleBySeries = [];
-    $scheduleById     = [];
+    $scheduleBySeriesId = [];
+    $scheduleById       = [];
+    $seriesIdByHshwrId  = [];
+
     foreach ($scheduleRows as $row) {
-        $schedId  = (int)$row['id'];
-        $seriesId = (int)preg_replace('/\D+/', '', (string)$row['series_code']);
+        $schedId       = (int)$row['schedule_id'];
+        $hshwrSeriesId = !empty($row['hshwr_series_id']) ? (int)$row['hshwr_series_id'] : 0;
+        $seriesCodeNum = (int)preg_replace('/\D+/', '', (string)($row['series_code'] ?? ''));
+        $seriesId      = $seriesCodeNum > 0 ? $seriesCodeNum : ($hshwrSeriesId > 0 ? $hshwrSeriesId : $schedId);
+
         $scheduleById[$schedId] = $row;
-        if ($seriesId > 0 && !isset($scheduleBySeries[$seriesId])) {
-            $scheduleBySeries[$seriesId] = $row;
+        if ($hshwrSeriesId > 0) {
+            $seriesIdByHshwrId[$hshwrSeriesId] = $seriesId;
+        }
+        if ($seriesId > 0 && !isset($scheduleBySeriesId[$seriesId])) {
+            $scheduleBySeriesId[$seriesId] = $row;
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 2. Load participants & tournament mappings from series_participants
-    // -------------------------------------------------------------------------
+    // 2. Load canonical participants from hshwr_series_participants
     $participantRows = $pdo->query("
         SELECT
-            series_id,
-            tournament_id,
-            glyph_name,
-            group_label,
-            phase_id,
-            status
-        FROM `series_participants`
-        WHERE glyph_name IS NOT NULL
-          AND TRIM(glyph_name) <> ''
-        ORDER BY series_id ASC, phase_id ASC, id ASC
+            hsp.hshwr_series_id,
+            hsp.schedule_id,
+            hsp.tournament_id,
+            hsp.glyph_name,
+            hsp.glyph_key,
+            hsp.group_label,
+            hsp.phase_id,
+            hsp.status,
+            hs.id AS resolved_schedule_id,
+            hs.entry_kind AS sched_entry_kind,
+            hs.series_code AS sched_series_code,
+            s.series_type AS series_type
+        FROM `hshwr_series_participants` hsp
+        LEFT JOIN `hshwr_series` s
+            ON s.id = hsp.hshwr_series_id
+        LEFT JOIN `hshwr_schedule` hs
+            ON hs.id = COALESCE(s.schedule_id, hsp.schedule_id)
+        WHERE COALESCE(hsp.status, 'active') <> 'inactive'
+          AND (
+              (hsp.glyph_name IS NOT NULL AND TRIM(hsp.glyph_name) <> '')
+              OR (hsp.glyph_key IS NOT NULL AND TRIM(hsp.glyph_key) <> '')
+          )
+        ORDER BY COALESCE(s.schedule_id, hsp.schedule_id) ASC, hsp.phase_id ASC, hsp.id ASC
     ")->fetchAll(PDO::FETCH_ASSOC);
 
     /** @var array<int, array<int, bool>> $finaleTournamentsBySeries */
@@ -251,51 +249,76 @@ try {
     $phase3GlyphsBySeries = [];
     /** @var array<int, int> $tournamentToSeries */
     $tournamentToSeries = [];
+    /** @var array<int, int> $tournamentToSchedule */
+    $tournamentToSchedule = [];
     /** @var array<string, array<string, mixed>> $career */
     $career = [];
     /** @var array<string, array<string, mixed>> $logs */
     $logs = [];
     /** @var array<string, bool> $seenSeriesParticipation */
     $seenSeriesParticipation = [];
+    /** @var array<string, bool> $seenPlayoffAppearance */
+    $seenPlayoffAppearance = [];
 
     foreach ($participantRows as $p) {
-        $seriesId     = (int)$p['series_id'];
-        $tournamentId = (int)$p['tournament_id'];
-        $phaseId      = (int)$p['phase_id'];
-        $rawGroup     = isset($p['group_label']) ? trim((string)$p['group_label']) : '';
-        $groupLabel   = ($rawGroup !== '' && strtoupper($rawGroup) !== 'F') ? $rawGroup : null;
-        $glyph        = normalizeGlyphName((string)$p['glyph_name']);
+        $hshwrSeriesId = (int)($p['hshwr_series_id'] ?? 0);
+        $schedId       = (int)($p['resolved_schedule_id'] ?? $p['schedule_id'] ?? 0);
+        $tournamentId  = (int)($p['tournament_id'] ?? 0);
+        $phaseId       = (int)($p['phase_id'] ?? 0);
+        $rawGroup      = isset($p['group_label']) ? trim((string)$p['group_label']) : '';
+        $isFinaleRow   = ($phaseId === 3 || strcasecmp($rawGroup, 'f') === 0);
+        $groupLabel    = ($rawGroup !== '' && strcasecmp($rawGroup, 'f') !== 0) ? $rawGroup : null;
 
-        if ($glyph === '' || $seriesId <= 0) {
+        $rawName = trim((string)($p['glyph_name'] ?? ''));
+        if ($rawName === '') {
+            $rawName = trim((string)($p['glyph_key'] ?? ''));
+        }
+        $glyph = hshwrNormalizeGlyphName($rawName);
+        if ($glyph === '') {
+            continue;
+        }
+
+        $codeNum  = (int)preg_replace('/\D+/', '', (string)($p['sched_series_code'] ?? ''));
+        $seriesId = $codeNum > 0
+            ? $codeNum
+            : ($seriesIdByHshwrId[$hshwrSeriesId] ?? ($hshwrSeriesId > 0 ? $hshwrSeriesId : $schedId));
+
+        if ($seriesId <= 0) {
             continue;
         }
 
         if ($tournamentId > 0) {
-            $tournamentToSeries[$tournamentId] = $seriesId;
+            $tournamentToSeries[$tournamentId]   = $seriesId;
+            $tournamentToSchedule[$tournamentId] = $schedId;
         }
 
         if ($phaseId === 2) {
             $phase2GlyphsBySeries[$seriesId][$glyph] = true;
-        } elseif ($phaseId === 3) {
+        } elseif ($isFinaleRow) {
             $phase3GlyphsBySeries[$seriesId][$glyph] = true;
             if ($tournamentId > 0) {
                 $finaleTournamentsBySeries[$seriesId][$tournamentId] = true;
             }
         }
 
-        $schedRow  = $scheduleBySeries[$seriesId] ?? null;
-        $schedId   = $schedRow ? (int)$schedRow['id'] : 0;
-        // Weekly series finales (phase_id = 3) remain SERIES entries; reserve PLAYOFF
-        // strictly for dedicated postseason playoff schedules if ever merged.
-        $schedKind = strtoupper((string)($schedRow['entry_kind'] ?? 'SERIES'));
+        $schedKind = strtoupper((string)($p['sched_entry_kind'] ?? $p['series_type'] ?? 'SERIES'));
         $entryKind = ($schedKind === 'PLAYOFF') ? 'PLAYOFF' : 'SERIES';
 
-        $cEntry = &ensureCareerEntry($career, $glyph);
+        $cEntry = &hshwrEnsureCareerEntry($career, $glyph);
 
-        $participationKey = $glyph . '|' . $seriesId;
+        $scopeToken = $schedId > 0 ? "sched:{$schedId}" : "series:{$seriesId}";
+        $participationKey = $glyph . '|' . $scopeToken;
         if (!isset($seenSeriesParticipation[$participationKey])) {
             $seenSeriesParticipation[$participationKey] = true;
-            $cEntry['series_count']++;
+            if ($entryKind === 'PLAYOFF') {
+                $cEntry['playoff_appearances']++;
+                $seenPlayoffAppearance[$participationKey] = true;
+            } else {
+                $cEntry['series_count']++;
+            }
+        } elseif ($entryKind === 'PLAYOFF' && !isset($seenPlayoffAppearance[$participationKey])) {
+            $seenPlayoffAppearance[$participationKey] = true;
+            $cEntry['playoff_appearances']++;
         }
 
         if ($cEntry['last_series_id'] === null || $seriesId >= (int)$cEntry['last_series_id']) {
@@ -305,11 +328,11 @@ try {
             }
         }
 
-        $lEntry = &ensureLogEntry($logs, $glyph, $entryKind, $schedId, $seriesId, $groupLabel);
+        $lEntry = &hshwrEnsureLogEntry($logs, $glyph, $entryKind, $schedId, $seriesId, $groupLabel);
         unset($cEntry, $lEntry);
     }
 
-    // Derive finale_qualification strictly from phase_id = 3 vs phase_id = 2 membership.
+    // Derive finale_qualification strictly from phase 3 / 'f' vs phase 2 membership.
     foreach ($logs as &$entry) {
         $seriesId = (int)($entry['series_id'] ?? 0);
         $glyph    = (string)($entry['glyph_name'] ?? '');
@@ -319,16 +342,14 @@ try {
 
         if (isset($phase3GlyphsBySeries[$seriesId][$glyph])) {
             $qual = isset($phase2GlyphsBySeries[$seriesId][$glyph]) ? 'REDEMPTION' : 'DIRECT';
-            if (qualRank($qual) > qualRank((string)$entry['finale_qualification'])) {
+            if (hshwrQualRank($qual) > hshwrQualRank((string)$entry['finale_qualification'])) {
                 $entry['finale_qualification'] = $qual;
             }
         }
     }
     unset($entry);
 
-    // -------------------------------------------------------------------------
     // 3. Aggregate match & round totals across tournaments
-    // -------------------------------------------------------------------------
     $matchRows = $pdo->query("
         SELECT
             m.id AS match_id,
@@ -355,8 +376,8 @@ try {
 
     foreach ($matchRows as $m) {
         $tournamentId = (int)$m['tournament_id'];
-        $p1Glyph      = normalizeGlyphName((string)$m['p1_glyph_name']);
-        $p2Glyph      = normalizeGlyphName((string)$m['p2_glyph_name']);
+        $p1Glyph      = hshwrNormalizeGlyphName((string)$m['p1_glyph_name']);
+        $p2Glyph      = hshwrNormalizeGlyphName((string)$m['p2_glyph_name']);
         $p1Score      = (int)$m['p1_score'];
         $p2Score      = (int)$m['p2_score'];
         $designation  = (string)$m['match_designation'];
@@ -371,35 +392,34 @@ try {
             'p2_score'          => $p2Score,
         ];
 
-        $seriesId  = $tournamentToSeries[$tournamentId] ?? 0;
-        $schedRow  = $scheduleBySeries[$seriesId] ?? null;
+        $seriesId = $tournamentToSeries[$tournamentId] ?? 0;
+        $schedId  = $tournamentToSchedule[$tournamentId] ?? 0;
+        $schedRow = $scheduleById[$schedId] ?? ($scheduleBySeriesId[$seriesId] ?? null);
         $isPlayoff = (strtoupper((string)($schedRow['entry_kind'] ?? 'SERIES')) === 'PLAYOFF');
 
         if ($isPlayoff && $p1Score !== $p2Score) {
             $winner = ($p1Score > $p2Score) ? $p1Glyph : $p2Glyph;
             if ($winner !== '') {
-                $cWin = &ensureCareerEntry($career, $winner);
+                $cWin = &hshwrEnsureCareerEntry($career, $winner);
                 $cWin['playoff_wins']++;
                 unset($cWin);
             }
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 4. Assign medals strictly from phase_id = 3 finale tournaments
-    //    - MATCH 1/1: winner = GOLD, loser = SILVER
-    //    - MATCH 1/2 & MATCH 2/2: losers = BRONZE
-    // -------------------------------------------------------------------------
+    // 4. Assign medals strictly from finale tournaments
+    //    - 1/1: winner = GOLD, loser = SILVER
+    //    - 1/2 & 2/2: losers = BRONZE
     $medalsAssigned = ['GOLD' => 0, 'SILVER' => 0, 'BRONZE' => 0];
     $finaleWarnings = [];
 
     foreach ($finaleTournamentsBySeries as $seriesId => $tournamentMap) {
-        $schedRow  = $scheduleBySeries[$seriesId] ?? null;
-        $schedId   = $schedRow ? (int)$schedRow['id'] : 0;
-        $schedKind = strtoupper((string)($schedRow['entry_kind'] ?? 'SERIES'));
-        $entryKind = ($schedKind === 'PLAYOFF') ? 'PLAYOFF' : 'SERIES';
-
         foreach (array_keys($tournamentMap) as $tournamentId) {
+            $schedId   = $tournamentToSchedule[$tournamentId] ?? 0;
+            $schedRow  = $scheduleById[$schedId] ?? ($scheduleBySeriesId[$seriesId] ?? null);
+            $schedKind = strtoupper((string)($schedRow['entry_kind'] ?? 'SERIES'));
+            $entryKind = ($schedKind === 'PLAYOFF') ? 'PLAYOFF' : 'SERIES';
+
             $tMatches = $matchesByTournament[$tournamentId] ?? [];
             if (empty($tMatches)) {
                 $finaleWarnings[] = "Series {$seriesId} finale tournament {$tournamentId} has no matches.";
@@ -422,9 +442,9 @@ try {
                 $winner = ($p1Score > $p2Score) ? $p1 : $p2;
                 $loser  = ($p1Score > $p2Score) ? $p2 : $p1;
 
-                if (str_contains($desig, 'MATCH 1/1')) {
-                    $wLog = &ensureLogEntry($logs, $winner, $entryKind, $schedId, $seriesId, null);
-                    if (medalRank((string)$wLog['medal']) < medalRank('GOLD')) {
+                if (str_contains($desig, '1/1')) {
+                    $wLog = &hshwrEnsureLogEntry($logs, $winner, $entryKind, $schedId, $seriesId, null);
+                    if (hshwrMedalRank((string)$wLog['medal']) < hshwrMedalRank('GOLD')) {
                         $wLog['medal'] = 'GOLD';
                     }
                     if ($entryKind === 'PLAYOFF') {
@@ -433,15 +453,15 @@ try {
                     $medalsAssigned['GOLD']++;
                     unset($wLog);
 
-                    $lLog = &ensureLogEntry($logs, $loser, $entryKind, $schedId, $seriesId, null);
-                    if (medalRank((string)$lLog['medal']) < medalRank('SILVER')) {
+                    $lLog = &hshwrEnsureLogEntry($logs, $loser, $entryKind, $schedId, $seriesId, null);
+                    if (hshwrMedalRank((string)$lLog['medal']) < hshwrMedalRank('SILVER')) {
                         $lLog['medal'] = 'SILVER';
                     }
                     $medalsAssigned['SILVER']++;
                     unset($lLog);
-                } elseif (str_contains($desig, 'MATCH 1/2') || str_contains($desig, 'MATCH 2/2')) {
-                    $bLog = &ensureLogEntry($logs, $loser, $entryKind, $schedId, $seriesId, null);
-                    if (medalRank((string)$bLog['medal']) < medalRank('BRONZE')) {
+                } elseif (str_contains($desig, '1/2') || str_contains($desig, '2/2')) {
+                    $bLog = &hshwrEnsureLogEntry($logs, $loser, $entryKind, $schedId, $seriesId, null);
+                    if (hshwrMedalRank((string)$bLog['medal']) < hshwrMedalRank('BRONZE')) {
                         $bLog['medal'] = 'BRONZE';
                     }
                     $medalsAssigned['BRONZE']++;
@@ -462,16 +482,14 @@ try {
         }
     }
 
-    // -------------------------------------------------------------------------
     // 5. Roll up medal & qualification counts from logs into career stats
-    // -------------------------------------------------------------------------
     $seenQualBySeries = [];
     foreach ($logs as $entry) {
         $glyph  = (string)$entry['glyph_name'];
         $medal  = (string)$entry['medal'];
         $qual   = (string)$entry['finale_qualification'];
-        $series = (int)($entry['series_id'] ?? 0);
-        $cEntry = &ensureCareerEntry($career, $glyph);
+        $scope  = (string)$entry['scope_key'];
+        $cEntry = &hshwrEnsureCareerEntry($career, $glyph);
 
         if ($medal === 'GOLD') {
             $cEntry['gold_count']++;
@@ -482,7 +500,7 @@ try {
         }
 
         if ($qual === 'DIRECT' || $qual === 'REDEMPTION') {
-            $qKey = $glyph . '|' . $series . '|' . $qual;
+            $qKey = $glyph . '|' . $scope . '|' . $qual;
             if (!isset($seenQualBySeries[$qKey])) {
                 $seenQualBySeries[$qKey] = true;
                 if ($qual === 'DIRECT') {
@@ -495,130 +513,149 @@ try {
         unset($cEntry);
     }
 
-    // -------------------------------------------------------------------------
     // 6. Transactional rebuild write into hshwr_glyph_career & hshwr_glyph_series_log
-    // -------------------------------------------------------------------------
     $pdo->beginTransaction();
 
-    $pdo->exec('DELETE FROM `hshwr_glyph_series_log`');
-    $pdo->exec('DELETE FROM `hshwr_glyph_career`');
+    try {
+        $pdo->exec('DELETE FROM `hshwr_glyph_series_log`');
+        $pdo->exec('DELETE FROM `hshwr_glyph_career`');
 
-    $insertCareer = $pdo->prepare("
-        INSERT INTO `hshwr_glyph_career` (
-            `glyph_name`,
-            `series_count`,
-            `gold_count`,
-            `silver_count`,
-            `bronze_count`,
-            `playoff_appearances`,
-            `playoff_wins`,
-            `direct_qual_count`,
-            `redemption_qual_count`,
-            `last_series_id`,
-            `last_schedule_id`
-        ) VALUES (
-            :glyph_name,
-            :series_count,
-            :gold_count,
-            :silver_count,
-            :bronze_count,
-            :playoff_appearances,
-            :playoff_wins,
-            :direct_qual_count,
-            :redemption_qual_count,
-            :last_series_id,
-            :last_schedule_id
-        )
-        ON DUPLICATE KEY UPDATE
-            `series_count`          = `series_count` + VALUES(`series_count`),
-            `gold_count`            = `gold_count` + VALUES(`gold_count`),
-            `silver_count`          = `silver_count` + VALUES(`silver_count`),
-            `bronze_count`          = `bronze_count` + VALUES(`bronze_count`),
-            `playoff_appearances`   = `playoff_appearances` + VALUES(`playoff_appearances`),
-            `playoff_wins`          = `playoff_wins` + VALUES(`playoff_wins`),
-            `direct_qual_count`     = `direct_qual_count` + VALUES(`direct_qual_count`),
-            `redemption_qual_count` = `redemption_qual_count` + VALUES(`redemption_qual_count`),
-            `last_series_id`        = GREATEST(COALESCE(`last_series_id`, 0), COALESCE(VALUES(`last_series_id`), 0)),
-            `last_schedule_id`      = GREATEST(COALESCE(`last_schedule_id`, 0), COALESCE(VALUES(`last_schedule_id`), 0))
-    ");
+        $insertCareer = $pdo->prepare("
+            INSERT INTO `hshwr_glyph_career` (
+                `glyph_name`,
+                `series_count`,
+                `gold_count`,
+                `silver_count`,
+                `bronze_count`,
+                `playoff_appearances`,
+                `playoff_wins`,
+                `direct_qual_count`,
+                `redemption_qual_count`,
+                `last_series_id`,
+                `last_schedule_id`
+            ) VALUES (
+                :glyph_name,
+                :series_count,
+                :gold_count,
+                :silver_count,
+                :bronze_count,
+                :playoff_appearances,
+                :playoff_wins,
+                :direct_qual_count,
+                :redemption_qual_count,
+                :last_series_id,
+                :last_schedule_id
+            )
+            ON DUPLICATE KEY UPDATE
+                `series_count`          = `series_count` + VALUES(`series_count`),
+                `gold_count`            = `gold_count` + VALUES(`gold_count`),
+                `silver_count`          = `silver_count` + VALUES(`silver_count`),
+                `bronze_count`          = `bronze_count` + VALUES(`bronze_count`),
+                `playoff_appearances`   = `playoff_appearances` + VALUES(`playoff_appearances`),
+                `playoff_wins`          = `playoff_wins` + VALUES(`playoff_wins`),
+                `direct_qual_count`     = `direct_qual_count` + VALUES(`direct_qual_count`),
+                `redemption_qual_count` = `redemption_qual_count` + VALUES(`redemption_qual_count`),
+                `last_series_id`        = GREATEST(COALESCE(`last_series_id`, 0), COALESCE(VALUES(`last_series_id`), 0)),
+                `last_schedule_id`      = GREATEST(COALESCE(`last_schedule_id`, 0), COALESCE(VALUES(`last_schedule_id`), 0))
+        ");
 
-    foreach ($career as $row) {
-        $insertCareer->execute([
-            ':glyph_name'            => $row['glyph_name'],
-            ':series_count'          => $row['series_count'],
-            ':gold_count'            => $row['gold_count'],
-            ':silver_count'          => $row['silver_count'],
-            ':bronze_count'          => $row['bronze_count'],
-            ':playoff_appearances'   => $row['playoff_appearances'],
-            ':playoff_wins'          => $row['playoff_wins'],
-            ':direct_qual_count'     => $row['direct_qual_count'],
-            ':redemption_qual_count' => $row['redemption_qual_count'],
-            ':last_series_id'        => $row['last_series_id'],
-            ':last_schedule_id'      => $row['last_schedule_id'],
-        ]);
-    }
-
-    $insertLog = $pdo->prepare("
-        INSERT INTO `hshwr_glyph_series_log` (
-            `glyph_name`,
-            `schedule_id`,
-            `series_id`,
-            `entry_kind`,
-            `scope_key`,
-            `group_label`,
-            `finale_qualification`,
-            `medal`,
-            `is_playoff_winner`
-        ) VALUES (
-            :glyph_name,
-            :schedule_id,
-            :series_id,
-            :entry_kind,
-            :scope_key,
-            :group_label,
-            :finale_qualification,
-            :medal,
-            :is_playoff_winner
-        )
-    ");
-
-    foreach ($logs as $entry) {
-        $insertLog->execute([
-            ':glyph_name'           => $entry['glyph_name'],
-            ':schedule_id'          => $entry['schedule_id'],
-            ':series_id'            => $entry['series_id'],
-            ':entry_kind'           => $entry['entry_kind'],
-            ':scope_key'            => $entry['scope_key'],
-            ':group_label'          => $entry['group_label'],
-            ':finale_qualification' => $entry['finale_qualification'],
-            ':medal'                => $entry['medal'],
-            ':is_playoff_winner'    => $entry['is_playoff_winner'],
-        ]);
-    }
-
-    $pdo->commit();
-
-    echo "OK: Rebuilt glyph career stats.\n";
-    echo "Career rows: " . count($career) . "\n";
-    echo "Log rows:    " . count($logs) . "\n";
-    echo sprintf(
-        "Medals assigned: GOLD=%d, SILVER=%d, BRONZE=%d\n",
-        $medalsAssigned['GOLD'],
-        $medalsAssigned['SILVER'],
-        $medalsAssigned['BRONZE']
-    );
-
-    if (!empty($finaleWarnings)) {
-        echo "Warnings:\n";
-        foreach ($finaleWarnings as $w) {
-            echo "  - {$w}\n";
+        foreach ($career as $row) {
+            $insertCareer->execute([
+                ':glyph_name'            => $row['glyph_name'],
+                ':series_count'          => $row['series_count'],
+                ':gold_count'            => $row['gold_count'],
+                ':silver_count'          => $row['silver_count'],
+                ':bronze_count'          => $row['bronze_count'],
+                ':playoff_appearances'   => $row['playoff_appearances'],
+                ':playoff_wins'          => $row['playoff_wins'],
+                ':direct_qual_count'     => $row['direct_qual_count'],
+                ':redemption_qual_count' => $row['redemption_qual_count'],
+                ':last_series_id'        => $row['last_series_id'],
+                ':last_schedule_id'      => $row['last_schedule_id'],
+            ]);
         }
+
+        $insertLog = $pdo->prepare("
+            INSERT INTO `hshwr_glyph_series_log` (
+                `glyph_name`,
+                `schedule_id`,
+                `series_id`,
+                `entry_kind`,
+                `scope_key`,
+                `group_label`,
+                `finale_qualification`,
+                `medal`,
+                `is_playoff_winner`
+            ) VALUES (
+                :glyph_name,
+                :schedule_id,
+                :series_id,
+                :entry_kind,
+                :scope_key,
+                :group_label,
+                :finale_qualification,
+                :medal,
+                :is_playoff_winner
+            )
+        ");
+
+        foreach ($logs as $entry) {
+            $insertLog->execute([
+                ':glyph_name'           => $entry['glyph_name'],
+                ':schedule_id'          => $entry['schedule_id'],
+                ':series_id'            => $entry['series_id'],
+                ':entry_kind'           => $entry['entry_kind'],
+                ':scope_key'            => $entry['scope_key'],
+                ':group_label'          => $entry['group_label'],
+                ':finale_qualification' => $entry['finale_qualification'],
+                ':medal'                => $entry['medal'],
+                ':is_playoff_winner'    => $entry['is_playoff_winner'],
+            ]);
+        }
+
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
     }
-} catch (Throwable $e) {
-    if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
-        $pdo->rollBack();
+
+    return [
+        'career_rows'     => count($career),
+        'log_rows'        => count($logs),
+        'medals_assigned' => $medalsAssigned,
+        'warnings'        => $finaleWarnings,
+    ];
+}
+
+if (!defined('HSHWR_REBUILD_SKIP_BOOTSTRAP')) {
+    try {
+        if (!isset($pdo) || !($pdo instanceof PDO)) {
+            throw new RuntimeException('No PDO database handle available.');
+        }
+
+        $summary = rebuildGlyphStats($pdo);
+
+        echo "OK: Rebuilt glyph career stats.\n";
+        echo "Career rows: " . $summary['career_rows'] . "\n";
+        echo "Log rows:    " . $summary['log_rows'] . "\n";
+        echo sprintf(
+            "Medals assigned: GOLD=%d, SILVER=%d, BRONZE=%d\n",
+            $summary['medals_assigned']['GOLD'],
+            $summary['medals_assigned']['SILVER'],
+            $summary['medals_assigned']['BRONZE']
+        );
+
+        if (!empty($summary['warnings'])) {
+            echo "Warnings:\n";
+            foreach ($summary['warnings'] as $w) {
+                echo "  - {$w}\n";
+            }
+        }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo "ERROR: " . $e->getMessage() . "\n";
+        exit(1);
     }
-    http_response_code(500);
-    echo "ERROR: " . $e->getMessage() . "\n";
-    exit(1);
 }

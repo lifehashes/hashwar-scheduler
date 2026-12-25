@@ -46,46 +46,10 @@ try {
     ");
     $rawSeriesList = $seriesStmt->fetchAll(PDO::FETCH_ASSOC);
 
-    // Build legacy series_id lookup map for series_participants bridge
-    $legacySeriesByDesig = [];
-    $legacyStmt = $pdo->query("SELECT id, designation FROM `series`");
-    while ($legRow = $legacyStmt->fetch(PDO::FETCH_ASSOC)) {
-        $legacySeriesByDesig[$legRow['designation']] = (int)$legRow['id'];
+    $scheduleWeightClasses = [];
+    foreach ($rawSeriesList as $row) {
+        $scheduleWeightClasses[(int)$row['schedule_id']] = (int)($row['weight_class'] ?? 500);
     }
-
-    $scheduleToLegacyIds = [];
-    $allLegacyIds        = [];
-    $seriesWeightClasses = [];
-
-    foreach ($rawSeriesList as &$row) {
-        $schedId = (int)$row['schedule_id'];
-        $code    = (string)$row['series_code'];
-        $kind    = strtoupper((string)($row['entry_kind'] ?? 'SERIES'));
-
-        $legacyIds = [];
-        if ($kind === 'SERIES' && preg_match('/^\d+$/', $code)) {
-            $numCode = (int)$code;
-            $desigKey = 'Weekly Series ' . $row['start_date'];
-            // Match via legacy series.id when numeric code aligns, plus designation map if present
-            $legacyIds[] = $numCode;
-            if (!empty($row['series_designation']) && isset($legacySeriesByDesig[$row['series_designation']])) {
-                $legacyIds[] = $legacySeriesByDesig[$row['series_designation']];
-            }
-            if (isset($legacySeriesByDesig[$desigKey])) {
-                $legacyIds[] = $legacySeriesByDesig[$desigKey];
-            }
-            $legacyIds = array_values(array_unique(array_filter($legacyIds)));
-        }
-
-        $row['legacy_series_ids'] = $legacyIds;
-        $scheduleToLegacyIds[$schedId] = $legacyIds;
-        $seriesWeightClasses[$schedId] = (int)($row['weight_class'] ?? 500);
-
-        foreach ($legacyIds as $lid) {
-            $allLegacyIds[$lid] = $schedId;
-        }
-    }
-    unset($row);
 
     // ---------------------------------------------------------
     // Limit Future Series: Retain all past/current slots + at most 1 upcoming slot
@@ -114,68 +78,64 @@ try {
     $seriesList = array_merge($nextFutureSeries, $pastOrCurrent);
 
     // ---------------------------------------------------------
-    // 1. Fetch Participation Counts per Glyph (via legacy ID bridge)
+    // 1. Fetch Participation Counts per Glyph (canonical schema)
     // ---------------------------------------------------------
-    if (!empty($allLegacyIds)) {
-        $placeholders = [];
-        $participationsParams = [];
-        $i = 0;
-        foreach (array_keys($allLegacyIds) as $lid) {
-            $key = ':sid' . $i++;
-            $placeholders[] = $key;
-            $participationsParams[$key] = $lid;
-        }
+    $participationsSql = "
+        SELECT
+            UPPER(TRIM(COALESCE(NULLIF(hsp.glyph_key, ''), hsp.glyph_name))) AS glyph_key_norm,
+            COUNT(DISTINCT COALESCE(
+                NULLIF(CAST(hsp.hshwr_series_id AS CHAR), '0'),
+                CONCAT('sched:', hsp.schedule_id)
+            )) AS series_count
+        FROM `hshwr_series_participants` hsp
+        LEFT JOIN `hshwr_schedule` hs
+            ON hs.id = hsp.schedule_id
+        WHERE hsp.phase_id = '1'
+    ";
+    $participationsParams = [];
 
-        $participationsSql = "
-            SELECT sp.glyph_name, COUNT(DISTINCT sp.series_id) AS series_count
-            FROM series_participants sp
-            WHERE sp.phase_id = '1'
-              AND sp.series_id IN (" . implode(',', $placeholders) . ")
-        ";
+    if ($selectedWeightClass !== 'ALL') {
+        $participationsSql .= " AND CAST(COALESCE(hs.weight_class, 500) AS CHAR) = :weight_class";
+        $participationsParams[':weight_class'] = $selectedWeightClass;
+    }
 
-        if ($selectedWeightClass !== 'ALL') {
-            $matchingIds = [];
-            foreach ($allLegacyIds as $lid => $schedId) {
-                if ((string)($seriesWeightClasses[$schedId] ?? 500) === $selectedWeightClass) {
-                    $matchingIds[] = $lid;
-                }
-            }
-            if (empty($matchingIds)) {
-                $participationsSql .= " AND 1 = 0";
-            } else {
-                $wcPlaceholders = [];
-                foreach ($matchingIds as $idx => $lid) {
-                    $k = ':wc_sid' . $idx;
-                    $wcPlaceholders[] = $k;
-                    $participationsParams[$k] = $lid;
-                }
-                $participationsSql .= " AND sp.series_id IN (" . implode(',', $wcPlaceholders) . ")";
-            }
-        }
+    $participationsSql .= " GROUP BY glyph_key_norm";
+    $participationsStmt = $pdo->prepare($participationsSql);
+    $participationsStmt->execute($participationsParams);
 
-        $participationsSql .= " GROUP BY sp.glyph_name";
-        $participationsStmt = $pdo->prepare($participationsSql);
-        $participationsStmt->execute($participationsParams);
-
-        foreach ($participationsStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $seriesCounts[strtoupper($row['glyph_name'])] = (int)$row['series_count'];
+    foreach ($participationsStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        if ($row['glyph_key_norm'] !== '') {
+            $seriesCounts[$row['glyph_key_norm']] = (int)$row['series_count'];
         }
     }
 
     $initGlyphMedal = function ($name) use (&$medals) {
-        if (!isset($medals[$name])) {
-            $medals[$name] = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
+        $key = strtoupper(trim((string)$name));
+        if (!isset($medals[$key])) {
+            $medals[$key] = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
         }
     };
 
     // ---------------------------------------------------------
     // 2. Process Podium Winners for Each Schedule Slot
     // ---------------------------------------------------------
-    $finaleStmt = $pdo->prepare("
-        SELECT DISTINCT tournament_id
-        FROM series_participants
-        WHERE series_id = :series_id
-          AND (phase_id = '3' OR LOWER(group_label) = 'f')
+    $finaleBySeriesStmt = $pdo->prepare("
+        SELECT tournament_id
+        FROM `hshwr_series_participants`
+        WHERE hshwr_series_id = :hshwr_series_id
+          AND tournament_id > 0
+          AND (phase_id = '3' OR LOWER(TRIM(group_label)) = 'f')
+        ORDER BY id DESC
+        LIMIT 1
+    ");
+
+    $finaleByScheduleStmt = $pdo->prepare("
+        SELECT tournament_id
+        FROM `hshwr_series_participants`
+        WHERE schedule_id = :schedule_id
+          AND tournament_id > 0
+          AND (phase_id = '3' OR LOWER(TRIM(group_label)) = 'f')
+        ORDER BY id DESC
         LIMIT 1
     ");
 
@@ -183,32 +143,36 @@ try {
         SELECT
             m.id AS match_id,
             m.match_designation,
-            UPPER(m.p1_glyph_name) AS p1,
-            UPPER(m.p2_glyph_name) AS p2,
+            UPPER(TRIM(m.p1_glyph_name)) AS p1,
+            UPPER(TRIM(m.p2_glyph_name)) AS p2,
             COALESCE(SUM(mr.p1_final_score), 0) AS total_p1,
             COALESCE(SUM(mr.p2_final_score), 0) AS total_p2
-        FROM matches m
-        LEFT JOIN match_rounds mr ON m.id = mr.match_id
+        FROM `matches` m
+        LEFT JOIN `match_rounds` mr ON m.id = mr.match_id
         WHERE m.tournament_id = :tournament_id
         GROUP BY m.id, m.match_designation, m.p1_glyph_name, m.p2_glyph_name
     ");
 
     foreach ($seriesList as $s) {
-        $schedId      = (int)$s['schedule_id'];
-        $seriesWeight = $seriesWeightClasses[$schedId] ?? 500;
+        $schedId        = (int)$s['schedule_id'];
+        $hshwrSeriesId  = !empty($s['hshwr_series_id']) ? (int)$s['hshwr_series_id'] : null;
+        $seriesWeight   = $scheduleWeightClasses[$schedId] ?? 500;
         $seriesPodiums[$schedId] = ['gold' => null, 'silver' => null, 'bronze' => []];
 
-        if (empty($s['legacy_series_ids'])) {
-            continue;
+        $tournamentId = null;
+        if ($hshwrSeriesId !== null) {
+            $finaleBySeriesStmt->execute([':hshwr_series_id' => $hshwrSeriesId]);
+            $foundTid = $finaleBySeriesStmt->fetchColumn();
+            if ($foundTid) {
+                $tournamentId = (int)$foundTid;
+            }
         }
 
-        $tournamentId = null;
-        foreach ($s['legacy_series_ids'] as $legacyId) {
-            $finaleStmt->execute([':series_id' => $legacyId]);
-            $foundTid = $finaleStmt->fetchColumn();
+        if (!$tournamentId) {
+            $finaleByScheduleStmt->execute([':schedule_id' => $schedId]);
+            $foundTid = $finaleByScheduleStmt->fetchColumn();
             if ($foundTid) {
-                $tournamentId = $foundTid;
-                break;
+                $tournamentId = (int)$foundTid;
             }
         }
 
@@ -256,7 +220,7 @@ try {
     }
 
     // ---------------------------------------------------------
-    // 3. Hall of Fame & Owner Rankings (unchanged)
+    // 3. Hall of Fame & Owner Rankings
     // ---------------------------------------------------------
     $glyphStmt = $pdo->query("
         SELECT
@@ -267,12 +231,12 @@ try {
             g.OWNER,
             g.BIN,
             g.HASH
-        FROM GLYPHREG g
+        FROM `GLYPHREG` g
     ");
     $allGlyphs = $glyphStmt->fetchAll(PDO::FETCH_ASSOC);
 
     foreach ($allGlyphs as $glyph) {
-        $upperName = strtoupper($glyph['BATTLE_NAME']);
+        $upperName = strtoupper(trim((string)$glyph['BATTLE_NAME']));
 
         $gold   = $medals[$upperName]['gold']   ?? 0;
         $silver = $medals[$upperName]['silver'] ?? 0;
@@ -302,7 +266,7 @@ try {
         return $b['PEAK'] <=> $a['PEAK'];
     });
 
-    $usersStmt = $pdo->query("SELECT username, score FROM users");
+    $usersStmt = $pdo->query("SELECT username, score FROM `users`");
     $userScores = [];
     while ($row = $usersStmt->fetch(PDO::FETCH_ASSOC)) {
         $userScores[$row['username']] = (int)$row['score'];
@@ -311,7 +275,7 @@ try {
     $ownerStats = [];
     foreach ($allGlyphs as $glyph) {
         $owner     = $glyph['OWNER'] ?: 'SYSTEM';
-        $upperName = strtoupper($glyph['BATTLE_NAME']);
+        $upperName = strtoupper(trim((string)$glyph['BATTLE_NAME']));
 
         $gold   = $medals[$upperName]['gold']   ?? 0;
         $silver = $medals[$upperName]['silver'] ?? 0;
