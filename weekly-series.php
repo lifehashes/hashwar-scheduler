@@ -4,6 +4,39 @@ include_once __DIR__ . '/../../priv/db_conf_laniakea.php';
 
 $current_operator = htmlspecialchars($_SESSION['username'] ?? 'UNKNOWN');
 
+function wsNormKey(string $name): string
+{
+    $value = trim($name);
+    if ($value === '') {
+        return '';
+    }
+    $value = function_exists('mb_strtoupper') ? mb_strtoupper($value, 'UTF-8') : strtoupper($value);
+    $value = preg_replace('/\s+/u', ' ', $value) ?? $value;
+    if (class_exists('Normalizer')) {
+        $decomposed = Normalizer::normalize($value, Normalizer::FORM_D);
+        if ($decomposed !== false) {
+            $value = preg_replace('/\p{Mn}+/u', '', $decomposed) ?? $value;
+        }
+    }
+    $translit = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $value);
+    if (is_string($translit) && $translit !== '') {
+        $value = $translit;
+    }
+    return preg_replace('/\s+/', ' ', strtoupper(trim($value))) ?? strtoupper(trim($value));
+}
+
+function renderConwayCupBadge(int $cupCount): string
+{
+    if ($cupCount <= 0) {
+        return '';
+    }
+    $title = htmlspecialchars($cupCount . ' Conway Cup' . ($cupCount === 1 ? '' : 's'), ENT_QUOTES, 'UTF-8');
+    $svg = '<svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">'
+        . '<path d="M4 2h8v4a4 4 0 0 1-8 0V2zm-2 1h2v2H2V3zm10 0h2v2h-2V3zM7 10h2v2.5H7V10zm-2 2.5h6V14H5v-1.5z" fill="currentColor"/>'
+        . '</svg>';
+    return '<span class="cup-badge" title="' . $title . '">' . $svg . ' ' . $cupCount . '</span>';
+}
+
 // ---------------------------------------------------------
 // Handle Weight Class Filtering (GET param)
 // ---------------------------------------------------------
@@ -16,7 +49,8 @@ if (!in_array($selectedWeightClass, $allowedWeightClasses, true)) {
 
 // Holding structures
 $seriesCounts    = [];
-$medals          = []; // Global medals tally for Hall of Fame
+$medals          = []; // Global SERIES medals tally for Hall of Fame
+$playoffCups     = []; // Conway Cup wins per glyph from hshwr_glyph_series_log.is_playoff_winner
 $seriesPodiums   = []; // Per-series medals: [ schedule_id => ['gold' => X, 'silver' => Y, 'bronze' => [Z1, Z2]] ]
 $seriesList      = [];
 $decoratedGlyphs = [];
@@ -47,8 +81,11 @@ try {
     $rawSeriesList = $seriesStmt->fetchAll(PDO::FETCH_ASSOC);
 
     $scheduleWeightClasses = [];
+    $scheduleEntryKinds    = [];
     foreach ($rawSeriesList as $row) {
-        $scheduleWeightClasses[(int)$row['schedule_id']] = (int)($row['weight_class'] ?? 500);
+        $sid = (int)$row['schedule_id'];
+        $scheduleWeightClasses[$sid] = (int)($row['weight_class'] ?? 500);
+        $scheduleEntryKinds[$sid]    = strtoupper(trim((string)($row['entry_kind'] ?? 'SERIES')));
     }
 
     // ---------------------------------------------------------
@@ -78,7 +115,7 @@ try {
     $seriesList = array_merge($nextFutureSeries, $pastOrCurrent);
 
     // ---------------------------------------------------------
-    // 1. Fetch Participation Counts per Glyph (canonical schema)
+    // 1. Fetch Participation Counts per Glyph (SERIES slots only)
     // ---------------------------------------------------------
     $participationsSql = "
         SELECT
@@ -91,6 +128,7 @@ try {
         LEFT JOIN `hshwr_schedule` hs
             ON hs.id = hsp.schedule_id
         WHERE hsp.phase_id = '1'
+          AND UPPER(TRIM(COALESCE(hs.entry_kind, 'SERIES'))) <> 'PLAYOFF'
     ";
     $participationsParams = [];
 
@@ -105,16 +143,44 @@ try {
 
     foreach ($participationsStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
         if ($row['glyph_key_norm'] !== '') {
-            $seriesCounts[$row['glyph_key_norm']] = (int)$row['series_count'];
+            $k = wsNormKey((string)$row['glyph_key_norm']);
+            $seriesCounts[$k] = ($seriesCounts[$k] ?? 0) + (int)$row['series_count'];
         }
     }
 
     $initGlyphMedal = function ($name) use (&$medals) {
-        $key = strtoupper(trim((string)$name));
-        if (!isset($medals[$key])) {
+        $key = wsNormKey((string)$name);
+        if ($key !== '' && !isset($medals[$key])) {
             $medals[$key] = ['gold' => 0, 'silver' => 0, 'bronze' => 0];
         }
     };
+
+    // ---------------------------------------------------------
+    // 1b. Fetch Conway Cup / Playoff Wins from hshwr_glyph_series_log
+    // ---------------------------------------------------------
+    $cupSql = "
+        SELECT
+            l.glyph_name,
+            COUNT(*) AS cup_wins
+        FROM `hshwr_glyph_series_log` l
+        LEFT JOIN `hshwr_schedule` hs
+            ON hs.id = l.schedule_id
+        WHERE COALESCE(l.is_playoff_winner, 0) = 1
+    ";
+    $cupParams = [];
+    if ($selectedWeightClass !== 'ALL') {
+        $cupSql .= " AND CAST(COALESCE(hs.weight_class, 500) AS CHAR) = :weight_class";
+        $cupParams[':weight_class'] = $selectedWeightClass;
+    }
+    $cupSql .= " GROUP BY l.glyph_name";
+    $cupStmt = $pdo->prepare($cupSql);
+    $cupStmt->execute($cupParams);
+    foreach ($cupStmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $k = wsNormKey((string)$row['glyph_name']);
+        if ($k !== '') {
+            $playoffCups[$k] = ($playoffCups[$k] ?? 0) + (int)$row['cup_wins'];
+        }
+    }
 
     // ---------------------------------------------------------
     // 2. Process Podium Winners for Each Schedule Slot
@@ -157,6 +223,7 @@ try {
         $schedId        = (int)$s['schedule_id'];
         $hshwrSeriesId  = !empty($s['hshwr_series_id']) ? (int)$s['hshwr_series_id'] : null;
         $seriesWeight   = $scheduleWeightClasses[$schedId] ?? 500;
+        $isPlayoffSlot  = (($scheduleEntryKinds[$schedId] ?? strtoupper((string)($s['entry_kind'] ?? 'SERIES'))) === 'PLAYOFF');
         $seriesPodiums[$schedId] = ['gold' => null, 'silver' => null, 'bronze' => []];
 
         $tournamentId = null;
@@ -205,15 +272,23 @@ try {
                 $seriesPodiums[$schedId]['bronze'][] = $loser;
             }
 
+            // Playoffs award Conway Cups (tracked via hshwr_glyph_series_log.is_playoff_winner),
+            // NOT regular-series gold/silver/bronze medals.
+            if ($isPlayoffSlot) {
+                continue;
+            }
+
             if ($selectedWeightClass === 'ALL' || (string)$seriesWeight === (string)$selectedWeightClass) {
                 $initGlyphMedal($winner);
                 $initGlyphMedal($loser);
+                $wk = wsNormKey($winner);
+                $lk = wsNormKey($loser);
 
                 if (strpos($matchDesig, '1/1') !== false) {
-                    $medals[$winner]['gold']++;
-                    $medals[$loser]['silver']++;
+                    $medals[$wk]['gold']++;
+                    $medals[$lk]['silver']++;
                 } elseif (strpos($matchDesig, '1/2') !== false || strpos($matchDesig, '2/2') !== false) {
-                    $medals[$loser]['bronze']++;
+                    $medals[$lk]['bronze']++;
                 }
             }
         }
@@ -236,20 +311,22 @@ try {
     $allGlyphs = $glyphStmt->fetchAll(PDO::FETCH_ASSOC);
 
     foreach ($allGlyphs as $glyph) {
-        $upperName = strtoupper(trim((string)$glyph['BATTLE_NAME']));
+        $normName = wsNormKey((string)$glyph['BATTLE_NAME']);
 
-        $gold   = $medals[$upperName]['gold']   ?? 0;
-        $silver = $medals[$upperName]['silver'] ?? 0;
-        $bronze = $medals[$upperName]['bronze'] ?? 0;
-        $series = $seriesCounts[$upperName] ?? 0;
+        $gold   = $medals[$normName]['gold']   ?? 0;
+        $silver = $medals[$normName]['silver'] ?? 0;
+        $bronze = $medals[$normName]['bronze'] ?? 0;
+        $cups   = $playoffCups[$normName]      ?? 0;
+        $series = $seriesCounts[$normName]     ?? 0;
 
-        if ($gold > 0 || $silver > 0 || $bronze > 0) {
+        if ($gold > 0 || $silver > 0 || $bronze > 0 || $cups > 0) {
             $totalMedals = $gold + $silver + $bronze;
             $efficiency  = $series > 0 ? ($totalMedals / $series) : 0;
 
             $glyph['gold']       = $gold;
             $glyph['silver']     = $silver;
             $glyph['bronze']     = $bronze;
+            $glyph['cups']       = $cups;
             $glyph['series']     = $series;
             $glyph['efficiency'] = $efficiency;
 
@@ -258,6 +335,7 @@ try {
     }
 
     usort($decoratedGlyphs, function ($a, $b) {
+        if ($a['cups'] !== $b['cups'])             return $b['cups'] <=> $a['cups'];
         if ($a['gold'] !== $b['gold'])             return $b['gold'] <=> $a['gold'];
         if ($a['silver'] !== $b['silver'])         return $b['silver'] <=> $a['silver'];
         if ($a['bronze'] !== $b['bronze'])         return $b['bronze'] <=> $a['bronze'];
@@ -274,15 +352,16 @@ try {
 
     $ownerStats = [];
     foreach ($allGlyphs as $glyph) {
-        $owner     = $glyph['OWNER'] ?: 'SYSTEM';
-        $upperName = strtoupper(trim((string)$glyph['BATTLE_NAME']));
+        $owner    = $glyph['OWNER'] ?: 'SYSTEM';
+        $normName = wsNormKey((string)$glyph['BATTLE_NAME']);
 
-        $gold   = $medals[$upperName]['gold']   ?? 0;
-        $silver = $medals[$upperName]['silver'] ?? 0;
-        $bronze = $medals[$upperName]['bronze'] ?? 0;
-        $series = $seriesCounts[$upperName]   ?? 0;
+        $gold   = $medals[$normName]['gold']   ?? 0;
+        $silver = $medals[$normName]['silver'] ?? 0;
+        $bronze = $medals[$normName]['bronze'] ?? 0;
+        $cups   = $playoffCups[$normName]      ?? 0;
+        $series = $seriesCounts[$normName]     ?? 0;
 
-        if ($selectedWeightClass !== 'ALL' && ($gold + $silver + $bronze + $series === 0)) {
+        if ($selectedWeightClass !== 'ALL' && ($gold + $silver + $bronze + $cups + $series === 0)) {
             continue;
         }
 
@@ -293,6 +372,7 @@ try {
                 'gold'     => 0,
                 'silver'   => 0,
                 'bronze'   => 0,
+                'cups'     => 0,
                 'series'   => 0,
                 'glyphs'   => 0
             ];
@@ -301,11 +381,13 @@ try {
         $ownerStats[$owner]['gold']   += $gold;
         $ownerStats[$owner]['silver'] += $silver;
         $ownerStats[$owner]['bronze'] += $bronze;
+        $ownerStats[$owner]['cups']   += $cups;
         $ownerStats[$owner]['series'] += $series;
         $ownerStats[$owner]['glyphs'] += 1;
     }
 
     usort($ownerStats, function ($a, $b) {
+        if ($a['cups'] !== $b['cups'])     return $b['cups'] <=> $a['cups'];
         if ($a['gold'] !== $b['gold'])     return $b['gold'] <=> $a['gold'];
         if ($a['silver'] !== $b['silver']) return $b['silver'] <=> $a['silver'];
         if ($a['bronze'] !== $b['bronze']) return $b['bronze'] <=> $a['bronze'];
@@ -367,11 +449,11 @@ try {
         .top-1 { color: #ffd700; border-color: #ffd700; background: rgba(255, 215, 0, 0.15); }
         .top-2 { color: #c0c0c0; border-color: #c0c0c0; background: rgba(192, 192, 192, 0.15); }
         .top-3 { color: #cd7f32; border-color: #cd7f32; background: rgba(205, 127, 50, 0.15); }
-        .efficiency-tag { font-size: 0.65rem; color: var(--frame-grey); font-family: monospace; }
         .medal-badge { display: inline-flex; align-items: center; justify-content: center; font-size: 0.65rem; font-weight: bold; padding: 1px 5px; border-radius: 3px; margin-right: 4px; font-family: monospace; line-height: 1; }
         .medal-gold { color: #ffd700; background: rgba(255, 215, 0, 0.15); border: 1px solid rgba(255, 215, 0, 0.5); box-shadow: 0 0 5px rgba(255, 215, 0, 0.3); }
         .medal-silver { color: #c0c0c0; background: rgba(192, 192, 192, 0.15); border: 1px solid rgba(192, 192, 192, 0.5); box-shadow: 0 0 5px rgba(192, 192, 192, 0.2); }
         .medal-bronze { color: #cd7f32; background: rgba(205, 127, 50, 0.15); border: 1px solid rgba(205, 127, 50, 0.5); box-shadow: 0 0 5px rgba(205, 127, 50, 0.2); }
+        .cup-badge { display: inline-flex; align-items: center; gap: 3px; font-size: 0.65rem; font-weight: bold; padding: 1px 6px; border-radius: 3px; margin-right: 4px; font-family: monospace; line-height: 1; color: #ffe66d; background: linear-gradient(135deg, rgba(255, 215, 0, 0.24), rgba(255, 138, 0, 0.16)); border: 1px solid rgba(255, 215, 0, 0.75); box-shadow: 0 0 8px rgba(255, 215, 0, 0.35); }
         .pip-rookie-label { font-size: 0.6rem; font-family: monospace; color: #888; border: 1px dashed #555; padding: 0 3px; border-radius: 2px; }
         .chevrons-wrapper { display: inline-flex; align-items: center; vertical-align: middle; margin-left: 4px; gap: 1px; }
 
@@ -557,6 +639,7 @@ try {
                                                 <h3 style="margin: 0; display: inline-block;"><?php echo htmlspecialchars($glyph['BATTLE_NAME']); ?></h3>
 
                                                 <div class="glyph-badges" style="display: inline-flex; align-items: center; gap: 4px;">
+                                                    <?php echo renderConwayCupBadge((int)$glyph['cups']); ?>
                                                     <?php if ($glyph['gold'] > 0): ?><span class="medal-badge medal-gold" title="<?php echo $glyph['gold']; ?> Gold">★ <?php echo $glyph['gold']; ?></span><?php endif; ?>
                                                     <?php if ($glyph['silver'] > 0): ?><span class="medal-badge medal-silver" title="<?php echo $glyph['silver']; ?> Silver">★ <?php echo $glyph['silver']; ?></span><?php endif; ?>
                                                     <?php if ($glyph['bronze'] > 0): ?><span class="medal-badge medal-bronze" title="<?php echo $glyph['bronze']; ?> Bronze">★ <?php echo $glyph['bronze']; ?></span><?php endif; ?>
@@ -615,6 +698,7 @@ try {
                                             </strong>
 
                                             <div class="glyph-badges" style="display: inline-flex; align-items: center; gap: 4px;">
+                                                <?php echo renderConwayCupBadge((int)$owner['cups']); ?>
                                                 <?php if ($owner['gold'] > 0): ?><span class="medal-badge medal-gold">★ <?php echo $owner['gold']; ?></span><?php endif; ?>
                                                 <?php if ($owner['silver'] > 0): ?><span class="medal-badge medal-silver">★ <?php echo $owner['silver']; ?></span><?php endif; ?>
                                                 <?php if ($owner['bronze'] > 0): ?><span class="medal-badge medal-bronze">★ <?php echo $owner['bronze']; ?></span><?php endif; ?>
@@ -654,7 +738,7 @@ try {
                 </div>
 
                 <div style="border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px; font-size: 0.55rem; color: var(--frame-grey); text-align: center;">
-                    RANKING HIERARCHY: GOLD > SILVER > BRONZE > USER SCORE > PARTICIPATIONS
+                    RANKING HIERARCHY: CUPS &gt; GOLD &gt; SILVER &gt; BRONZE &gt; USER SCORE &gt; PARTICIPATIONS
                 </div>
             </div>
         </div>

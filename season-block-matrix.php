@@ -500,6 +500,51 @@ $initialData  = buildBlockMatrixPayload($pdo, $initialBlock, $initialYear);
         td.outcome-silver { background: rgba(192,192,192,0.10); color: #e2e8f0; }
         td.outcome-bronze { background: rgba(205,127,50,0.10); color: #f4a261; }
         td.outcome-finale { background: rgba(57,255,20,0.08); color: #39ff14; }
+
+        /* Terminal Scrollbars (page + matrix container) */
+        html,
+        .matrix-scroll {
+            scrollbar-width: thin;
+            scrollbar-color: rgba(57, 255, 20, 0.38) #050806;
+        }
+
+        .matrix-scroll:hover {
+            scrollbar-color: #39ff14 #050806;
+        }
+
+        html::-webkit-scrollbar,
+        .matrix-scroll::-webkit-scrollbar {
+            width: 10px;
+            height: 10px;
+        }
+
+        html::-webkit-scrollbar-track,
+        .matrix-scroll::-webkit-scrollbar-track {
+            background: #050806;
+            border-left: 1px solid rgba(255, 255, 255, 0.08);
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        html::-webkit-scrollbar-thumb,
+        .matrix-scroll::-webkit-scrollbar-thumb {
+            background: #17261a;
+            border: 1px solid rgba(57, 255, 20, 0.35);
+        }
+
+        html::-webkit-scrollbar-thumb:hover,
+        .matrix-scroll::-webkit-scrollbar-thumb:hover {
+            background: rgba(57, 255, 20, 0.28);
+            border-color: #39ff14;
+            box-shadow: 0 0 8px rgba(57, 255, 20, 0.35);
+        }
+
+        html::-webkit-scrollbar-corner,
+        .matrix-scroll::-webkit-scrollbar-corner {
+            background: #050806;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            border-left: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
     </style>
 </head>
 <body>
